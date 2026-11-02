@@ -15,6 +15,7 @@
 #include <cstdint>
 #include <filesystem>
 #include <optional>
+#include <unordered_set>
 #include <stdexcept>
 #include <string>
 #include <utility>
@@ -88,6 +89,47 @@ void extract_entries(const std::vector<CsxEntry>& entries,
             write("unknown", entry.name + ".bin", entry.payload);
         }
     }
+}
+// Entries nothing in the open map reaches: the map names buildings and city-block
+// buildblocks; buildings name their pieces, buildblocks and textures. Empty when the
+// map isn't loaded or a placed building is missing, since then nothing is certain.
+// ponytail: rebuilt every frame; cache on the map fingerprint if big maps lag.
+std::vector<bool> unused_entries(const CsxArchive& archive, const EditorProject* project) {
+    std::vector<bool> unused;
+    if (project == nullptr || !project->city) return unused;
+    const auto& map = project->city->data;
+    std::unordered_set<std::string> used_sbb, used_sbl;
+    // Textures the game loads by name without a building asking for them.
+    std::unordered_set<std::string> used_textures{"concrete", "asphalt", "asphalt2", "bc_grass01b"};
+    for (const auto& city_block : map.city_blocks)
+        for (const auto& layer : city_block.layers)
+            for (const auto& name : layer) used_sbl.insert(lower_name(name));
+    for (const auto& placed : map.buildings) {
+        const auto key = lower_name(placed.name);
+        if (!used_sbb.insert(key).second) continue;
+        const auto found = std::ranges::find_if(project->buildings, [&](const auto& b) { return lower_name(b.name) == key; });
+        if (found == project->buildings.end()) return {};
+        for (const auto& name : found->data.piece_names) used_sbl.insert(lower_name(name));
+        for (const auto& name : found->data.block_names) used_sbl.insert(lower_name(name));
+        for (const auto& name : found->data.materials) used_textures.insert(lower_name(name));
+    }
+    // Old district grids number the textures by archive order, so removing one
+    // would shift the rest.
+    const bool keep_textures = has_legacy_district_cells(map);
+    // A building whose buildblock can't be found falls back to the first one.
+    if (const auto& templates = project->cached_buildblock_templates; templates && !templates->empty())
+        used_sbl.insert(lower_name(templates->front().name));
+    else if (!project->buildblocks.empty()) used_sbl.insert(lower_name(project->buildblocks.front().name));
+    unused.resize(archive.entries.size());
+    for (std::size_t i = 0; i < archive.entries.size(); ++i) {
+        const auto& entry = archive.entries[i];
+        const auto key = lower_name(entry.name);
+        if (entry.kind == CsxEntryKind::Sbb) unused[i] = !used_sbb.contains(key);
+        else if (entry.kind == CsxEntryKind::Texture) unused[i] = !keep_textures && !used_textures.contains(key);
+        else if (entry.kind == CsxEntryKind::Sbl) unused[i] = !used_sbl.contains(key);
+        else unused[i] = true; // the game never reads other entry types
+    }
+    return unused;
 }
 } // namespace
 
@@ -269,8 +311,17 @@ void save_archive_to(ArchiveWorkspace& workspace, std::filesystem::path path) {
 }
 
 // The game only reads <map folder>/test.csx, so the archive is always written under
-// that name into the chosen map folder.
-bool save_archive_workspace(ArchiveWorkspace& workspace) {
+// that name into the chosen map folder. With `drop`, the entries it marks are left out
+// and the file is test.stripped.csx; that copy doesn't count as saving the workspace.
+bool save_archive_workspace(ArchiveWorkspace& workspace, const std::vector<bool>* drop) {
+    auto archive = workspace.archive;
+    if (drop != nullptr) {
+        std::vector<CsxEntry> kept;
+        for (std::size_t i = 0; i < archive.entries.size(); ++i)
+            if (i >= drop->size() || !(*drop)[i]) kept.push_back(std::move(archive.entries[i]));
+        archive.entries = std::move(kept);
+    }
+    const std::string filename = drop != nullptr ? "test.stripped.csx" : "test.csx";
     std::filesystem::path folder{workspace.output_path.data()};
 #ifndef __EMSCRIPTEN__
     if (archive_file_jobs_pending(workspace)) throw std::runtime_error("An archive operation is still running. Wait for it to finish.");
@@ -284,8 +335,8 @@ bool save_archive_workspace(ArchiveWorkspace& workspace) {
     }
     if (!std::filesystem::is_directory(folder)) throw std::runtime_error("The map folder does not exist: " + folder.string());
     auto ticket = claim_file_writer();
-    auto source = std::make_shared<const CsxArchive>(workspace.archive);
-    const auto path = folder / "test.csx";
+    auto source = std::make_shared<const CsxArchive>(std::move(archive));
+    const auto path = folder / filename;
     if (!workspace.file_jobs) workspace.file_jobs = std::make_shared<ArchiveFileJobs>();
     auto result = std::async(std::launch::async, [source, path, ticket = std::move(ticket)]() mutable {
         const auto writing = std::move(ticket);
@@ -293,11 +344,16 @@ bool save_archive_workspace(ArchiveWorkspace& workspace) {
         write_file_bytes(path, build_csx(*source));
         return "Wrote " + path.string();
     });
-    workspace.file_jobs->save_source = std::move(source);
+    if (drop == nullptr) workspace.file_jobs->save_source = std::move(source);
     workspace.file_jobs->result = std::move(result);
-    workspace.message = "Writing test.csx... You can keep editing.";
+    workspace.message = "Writing " + filename + "... You can keep editing.";
 #else
-    save_archive_to(workspace, folder / "test.csx");
+    if (drop == nullptr) save_archive_to(workspace, folder / filename);
+    else {
+        validate_archive_for_save(archive);
+        web_download(filename, build_csx(archive));
+        workspace.message = "Download requested: " + filename;
+    }
 #endif
     return true;
 }
@@ -652,14 +708,27 @@ void draw_csx_editor(ArchiveWorkspace& workspace, bool& open, EditorProject* pro
     ImGui::SetNextItemWidth(-ImGui::GetFontSize() * 12.0F);
     ImGui::InputTextWithHint("##archive_filter", ICON_FA_MAGNIFYING_GLASS " Filter by name or type", workspace.filter.data(), workspace.filter.size());
     const auto needle = lower_name(workspace.filter.data());
+    const auto unused = unused_entries(archive, project);
+    const auto is_unused = [&](std::size_t i) { return i < unused.size() && unused[i]; };
+    const auto unused_count = static_cast<std::size_t>(std::ranges::count(unused, true));
     std::vector<std::size_t> visible;
     for (std::size_t i = 0; i < archive.entries.size(); ++i) {
         const auto& entry = archive.entries[i];
         if (needle.empty() || lower_name(entry.name).find(needle) != std::string::npos ||
-            lower_name(kind_label(entry)).find(needle) != std::string::npos) visible.push_back(i);
+            lower_name(kind_label(entry)).find(needle) != std::string::npos ||
+            (is_unused(i) && std::string_view{"unused"}.starts_with(needle))) visible.push_back(i);
     }
-    ImGui::SameLine();
-    ImGui::TextDisabled("%zu shown, %zu selected", visible.size(), selected.size());
+    // Archive sizes are whole files: a 12-byte header, the data, and 64 bytes of
+    // directory per entry. The selected size is the entries' data only.
+    std::size_t total_bytes = 12, stripped_bytes = 12, selected_bytes = 0;
+    for (std::size_t i = 0; i < archive.entries.size(); ++i) {
+        total_bytes += archive.entries[i].payload.size() + 0x40;
+        if (!is_unused(i)) stripped_bytes += archive.entries[i].payload.size() + 0x40;
+    }
+    for (const auto i : selected) if (i < archive.entries.size()) selected_bytes += archive.entries[i].payload.size();
+    ImGui::TextDisabled("Archive %s (stripped %s), %zu entries, %zu unused, %zu shown, %zu selected (%s)",
+        byte_size(total_bytes).c_str(), byte_size(stripped_bytes).c_str(), archive.entries.size(), unused_count,
+        visible.size(), selected.size(), byte_size(selected_bytes).c_str());
 
     // Clicking: plain click picks one row, Ctrl/Cmd adds or removes a row, Shift picks
     // the range from the last clicked row, Ctrl+A picks every shown row.
@@ -689,7 +758,7 @@ void draw_csx_editor(ArchiveWorkspace& workspace, bool& open, EditorProject* pro
     std::optional<std::size_t> rename_request;
     const float footer = ImGui::GetFrameHeightWithSpacing() * 3.0F + ImGui::GetTextLineHeightWithSpacing() * 2.0F;
     if (ImGui::BeginTable("##archive_files", 4, ImGuiTableFlags_RowBg | ImGuiTableFlags_ScrollY | ImGuiTableFlags_Resizable |
-            ImGuiTableFlags_BordersInnerV, ImVec2(0, std::max(160.0F, ImGui::GetContentRegionAvail().y - footer)))) {
+            ImGuiTableFlags_BordersInnerV | ImGuiTableFlags_Sortable | ImGuiTableFlags_SortTristate, ImVec2(0, std::max(160.0F, ImGui::GetContentRegionAvail().y - footer)))) {
         ImGui::TableSetupScrollFreeze(0, 1);
         ImGui::TableSetupColumn("Name", ImGuiTableColumnFlags_WidthStretch);
         ImGui::TableSetupColumn("Type", ImGuiTableColumnFlags_WidthFixed, ImGui::GetFontSize() * 8.0F);
@@ -697,6 +766,24 @@ void draw_csx_editor(ArchiveWorkspace& workspace, bool& open, EditorProject* pro
         ImGui::TableSetupColumn("Material", ImGuiTableColumnFlags_WidthFixed, ImGui::GetFontSize() * 5.5F);
         ImGui::TableHeadersRow();
         sbl_labels.resize(archive.entries.size());
+        // Clicking a header sorts the shown rows by it (again to reverse, a third time
+        // for archive order).
+        if (const auto* sort = ImGui::TableGetSortSpecs(); sort != nullptr && sort->SpecsCount > 0) {
+            const auto& spec = sort->Specs[0];
+            const auto key = [&](std::size_t i) {
+                const auto& entry = archive.entries[i];
+                switch (spec.ColumnIndex) {
+                    case 1: return std::tuple{lower_name(sbl_labels[i].value_or(kind_label(entry))), std::size_t{0}};
+                    case 2: return std::tuple{std::string{}, entry.payload.size()};
+                    case 3: return std::tuple{std::string{}, std::size_t{entry.kind == CsxEntryKind::Texture && entry.payload.size() >= 0x4c &&
+                        read_le_u32(entry.payload, 0x48) != 0U}};
+                    default: return std::tuple{lower_name(entry.name), std::size_t{0}};
+                }
+            };
+            std::ranges::stable_sort(visible, [&](std::size_t a, std::size_t b) {
+                return spec.SortDirection == ImGuiSortDirection_Descending ? key(b) < key(a) : key(a) < key(b);
+            });
+        }
         ImGuiListClipper clipper;
         clipper.Begin(static_cast<int>(visible.size()));
         while (clipper.Step()) {
@@ -798,6 +885,10 @@ void draw_csx_editor(ArchiveWorkspace& workspace, bool& open, EditorProject* pro
                     }
                     ImGui::TextUnformatted(label->c_str());
                 } else ImGui::TextUnformatted(kind_label(entry));
+                if (is_unused(i)) {
+                    ImGui::SameLine();
+                    ImGui::TextDisabled("unused");
+                }
                 ImGui::TableNextColumn();
                 ImGui::TextUnformatted(byte_size(entry.payload.size()).c_str());
                 ImGui::TableNextColumn();
@@ -893,6 +984,14 @@ void draw_csx_editor(ArchiveWorkspace& workspace, bool& open, EditorProject* pro
         }
     }
     ImGui::SameLine();
+    ImGui::BeginDisabled(workspace.refill.has_value() || blocked || unused_count == 0U || archive_file_jobs_pending(workspace));
+    if (ImGui::Button(ICON_FA_FILE_EXPORT " Write test.stripped.csx")) file_action([&] { save_archive_workspace(workspace, &unused); });
+    ImGui::EndDisabled();
+    if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
+        ImGui::SetTooltip("Writes test.stripped.csx (%s) into the map folder without the unused entries.\n"
+                          "The list here stays as it is. Rename the file to test.csx for the game to load it.",
+            byte_size(stripped_bytes).c_str());
+    ImGui::SameLine();
     ImGui::BeginDisabled(selected.empty() || archive_file_jobs_pending(workspace));
     if (ImGui::Button(ICON_FA_FILE_EXPORT " Extract selected...")) file_action([&] { extract(selected); });
     ImGui::EndDisabled();
@@ -904,6 +1003,21 @@ void draw_csx_editor(ArchiveWorkspace& workspace, bool& open, EditorProject* pro
     ImGui::BeginDisabled(selected.empty());
     if (ImGui::Button(ICON_FA_TRASH " Remove")) remove_selected();
     ImGui::EndDisabled();
+    ImGui::SameLine();
+    ImGui::BeginDisabled(unused_count == 0U);
+    const auto remove_unused_label = std::string{ICON_FA_BROOM " Remove unused ("} + std::to_string(unused_count) + ")";
+    if (ImGui::Button(remove_unused_label.c_str())) {
+        selected.clear();
+        for (std::size_t i = 0; i < unused.size(); ++i) if (unused[i]) selected.push_back(i);
+        remove_selected();
+        message = "Removed " + std::to_string(unused_count) + " unused entries. Save to write test.csx.";
+    }
+    ImGui::EndDisabled();
+    if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
+        ImGui::SetTooltip("Entries the open map never reaches: buildings it doesn't place, and blocks,\n"
+                          "buildblocks and textures no placed building or city block names,\n"
+                          "and entries of types the game never reads.\n"
+                          "Type \"unused\" in the filter to list them first.");
     ImGui::TextWrapped("%s", message.c_str());
     ImGui::End();
 }

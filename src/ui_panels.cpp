@@ -515,10 +515,34 @@ void draw_building_inspector(EditorProject& project, EditorUi& ui, std::string& 
     }
 
     const auto occupied = occupied_cell_indices(building);
+    // The game drops the last X/Z row when it turns a building (native_rotation_drops_cell).
+    const auto edge_blocks = std::ranges::count_if(occupied, [&](std::size_t i) {
+        return building.cells[i].x > max_filled_sbb_xz || building.cells[i].z > max_filled_sbb_xz;
+    });
+    bool fix_edge = false;
+    if (edge_blocks > 0) {
+        ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(1.0F, 0.55F, 0.45F, 1.0F));
+        ImGui::TextWrapped("%td block(s) sit in the last X or Z row (63): the game drops them when the building "
+                           "is turned.", edge_blocks);
+        ImGui::PopStyleColor();
+        fix_edge = ImGui::Button(ICON_FA_WRENCH " Fix");
+        if (ImGui::IsItemHovered()) {
+            ImGui::SetTooltip("Moves the building one row inward and keeps it in place in the city.\n"
+                              "If the first row is used too, selects the blocks to move or delete instead.");
+        }
+    }
+    // Run after the panel stops using `cell`: duplicating can grow building.cells.
+    std::optional<std::uint32_t> duplicate_level;
     if (!occupied.empty()) {
         auto& cell = building.cells[occupied[std::min(ui.selected_building_cell, occupied.size() - 1U)]];
         if (ImGui::CollapsingHeader("Selected block", ImGuiTreeNodeFlags_DefaultOpen)) {
+            ImGui::TextUnformatted(building_cell_label(building, cell).c_str());
             ImGui::Text("Cell %u, %u, %u", cell.x, cell.y, cell.z);
+            if (const auto count = selected_building_cells(project, ui).size(); count > 1U) {
+                ImGui::TextDisabled("%zu blocks selected (arrows move them, Delete removes them)", count);
+            }
+            if (ImGui::Button(ICON_FA_CLONE " Duplicate this floor")) duplicate_level = cell.y;
+            if (ImGui::IsItemHovered()) ImGui::SetTooltip("Copies floor %u above itself; the floors above move up one.", cell.y);
             if (cell.interior_block() == 0xffffU) {
                 bool floor = (cell.placed_flag() & 1U) != 0U;
                 if (ImGui::Checkbox("Room floor", &floor)) {
@@ -550,6 +574,8 @@ void draw_building_inspector(EditorProject& project, EditorUi& ui, std::string& 
             } else ImGui::TextDisabled("Selected block item set: none");
         }
     }
+    if (duplicate_level) duplicate_building_floor(project, ui, *duplicate_level, status);
+    if (fix_edge) fix_building_edge(project, ui, status);
 
     if (ui.building_tool == BuildingTool::PlaceBlock) draw_block_tool_panel(project, ui);
     if (ui.building_tool == BuildingTool::PaintTexture) {

@@ -146,6 +146,9 @@ struct SbbBuilding {
 };
 
 inline constexpr std::uint32_t supported_sbb_grid_side = 64;
+// The highest X or Z a filled cell can use. The row after a filled cell stays empty,
+// since the game drops the last row when it turns a building (native_rotation_drops_cell).
+inline constexpr std::uint32_t max_filled_sbb_xz = supported_sbb_grid_side - 2U;
 
 // Header X and Y are the highest grid indices; Z is the number of floors.
 constexpr bool sbb_dimensions_supported(std::uint32_t size_x, std::uint32_t size_y, std::uint32_t size_z) {

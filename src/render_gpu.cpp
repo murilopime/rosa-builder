@@ -895,19 +895,27 @@ std::string_view game_surface_texture_name(std::string_view name) {
     return name;
 }
 
+// Sbb_RemapAndBakeRuntimeCells @28bd0 looks each building material name up in the
+// loaded texture list and leaves texture 0 (concrete) when nothing matches. Slot 1
+// (asphalt2) has no name in that list, so asphalt2 on a building is concrete too.
+bool building_material_is_slot0(const EditorProject& project, const std::string& name) {
+    return lower_name(name) == "asphalt2" || find_project_texture(project, name) == nullptr;
+}
+
 const Texture2D* texture_for_material(const EditorProject& project, const SbbBuilding& building, std::uint32_t material_id) {
     const auto local_slot = static_cast<std::size_t>(material_id);
     if (local_slot < building.materials.size()) {
-        return find_project_texture(project, building.materials[local_slot]);
+        const auto& name = building.materials[local_slot];
+        return building_material_is_slot0(project, name) ? &game_slot0_texture(false) : find_project_texture(project, name);
     }
     return nullptr;
 }
 
 const Texture2D* material_texture_for_material(const EditorProject& project, const SbbBuilding& building, std::uint32_t material_id) {
     const auto local_slot = static_cast<std::size_t>(material_id);
-    return local_slot < building.materials.size()
-        ? find_project_material_texture(project, building.materials[local_slot])
-        : nullptr;
+    if (local_slot >= building.materials.size()) return nullptr;
+    const auto& name = building.materials[local_slot];
+    return building_material_is_slot0(project, name) ? &game_slot0_texture(true) : find_project_material_texture(project, name);
 }
 
 const Texture2D* texture_for_buffer_material(const EditorProject& project, const BuildingRenderBuffer& buffer, std::uint32_t material_id) {
@@ -1448,6 +1456,20 @@ GpuBuildingRenderModel upload_building_render_model(const PreparedGpuMesh& mesh,
     });
     model.uploaded_bytes = model.mesh.vertex_count * sizeof(GpuVertex) + model.mesh.index_count * sizeof(std::uint32_t);
     return model;
+}
+
+// The room volume a near building casts (interior faces, not windows), as the city
+// bakes it for near placements. Volumes of the whole near mesh cancel out, since its
+// faces come in pairs facing both ways.
+PreparedShadowVolume prepare_room_shadow_volume(const BuildingRenderBuffer& buffer) {
+    BuildingRenderBuffer rooms;
+    rooms.vertices = buffer.vertices;
+    for (auto triangle : buffer.triangles) {
+        if (!triangle.interior || triangle.city_window_surface) continue;
+        triangle.interior = false;
+        rooms.triangles.push_back(triangle);
+    }
+    return prepare_shadow_volume(rooms, false);
 }
 
 GpuBuildingRenderModel upload_building_render_model(const BuildingRenderBuffer& buffer, const SbbBuilding& building, const EditorProject& project) {
@@ -3775,17 +3797,33 @@ const std::vector<std::optional<std::size_t>>& resolve_placement_asset_indices(E
     return project.placement_asset_indices;
 }
 
-const GpuMesh* building_near_mesh(EditorProject& project, std::size_t asset_index, int& build_budget) {
+std::int32_t placement_texture_turns(EditorProject& project, std::size_t asset_index, const SbcBuilding& placement) {
+    if ((placement.rotation & 3) == 0 || asset_index >= project.building_gpu_models.size()) return 0;
+    const auto far_vao = project.building_gpu_models[asset_index].mesh.vao;
+    auto& [vao, turned] = project.building_turn_textures[asset_index];
+    if (vao != far_vao) {
+        turned = native_turn_changes_piece_textures(project.buildings[asset_index].data);
+        vao = far_vao;
+    }
+    return turned ? placement.rotation & 3 : 0;
+}
+
+std::size_t building_near_key(std::size_t asset_index, std::int32_t turns) {
+    return asset_index | (static_cast<std::size_t>(turns & 3) << 40U);
+}
+
+const GpuMesh* building_near_mesh(EditorProject& project, std::size_t asset_index, int& build_budget, std::int32_t turns) {
     if (asset_index >= project.buildings.size() || asset_index >= project.building_gpu_models.size()) return nullptr;
     const auto far_vao = project.building_gpu_models[asset_index].mesh.vao;
-    if (auto found = project.building_near_models.find(asset_index); found != project.building_near_models.end()) {
+    const auto key = building_near_key(asset_index, turns);
+    if (auto found = project.building_near_models.find(key); found != project.building_near_models.end()) {
         if (found->second.far_vao == far_vao) {
             found->second.last_used = GetTime();
             return &found->second.mesh;
         }
         project.building_near_models.erase(found);
     }
-    if (auto job = project.building_near_jobs.find(asset_index); job != project.building_near_jobs.end()) {
+    if (auto job = project.building_near_jobs.find(key); job != project.building_near_jobs.end()) {
         // Deferred work (the web build) runs in get() below.
         if (job->second.buffers.wait_for(std::chrono::seconds{0}) == std::future_status::timeout) return nullptr;
         auto built = job->second.buffers.get();
@@ -3805,20 +3843,20 @@ const GpuMesh* building_near_mesh(EditorProject& project, std::size_t asset_inde
             model.last_used = GetTime();
             model.far_vao = far_vao;
             free_in_background(std::move(built));
-            return &project.building_near_models.insert_or_assign(asset_index, std::move(model)).first->second.mesh;
+            return &project.building_near_models.insert_or_assign(key, std::move(model)).first->second.mesh;
         }
     }
     if (build_budget <= 0) return nullptr;
     --build_budget;
-    project.building_near_jobs[asset_index] = {far_vao, std::async(
+    project.building_near_jobs[key] = {far_vao, std::async(
 #ifdef __EMSCRIPTEN__
         std::launch::deferred,  // no pthreads in the browser build: std::thread aborts
 #else
         std::launch::async,
 #endif
-        [building = project.buildings[asset_index].data, blocks = shared_block_meshes(project), templates = shared_buildblock_templates(project)] {
+        [building = project.buildings[asset_index].data, turns, blocks = shared_block_meshes(project), templates = shared_buildblock_templates(project)] {
             PAFTA_PROFILE_THREAD("Near building build");
-            auto buffer = build_city_building_full_render_buffer(building, *blocks, *templates, BuildingLod::Near);
+            auto buffer = build_city_building_full_render_buffer(building, *blocks, *templates, BuildingLod::Near, turns);
             BuildingRenderBuffer rooms;
             rooms.vertices = buffer.vertices;
             for (auto triangle : buffer.triangles) {
@@ -3958,11 +3996,10 @@ void refresh_placement_override_models(EditorProject& project) {
 
 void draw_street_object_shadow_volumes(const MapScene& scene, const Camera3D& camera, float max_distance, Vector3 light);
 
-void draw_city_shadow_volumes(EditorProject& project, const Camera3D& camera, float max_distance) {
-    if (!project.city) return;
-    refresh_placement_override_models(project);
-    const auto& placement_asset_indices = resolve_placement_asset_indices(project);
-
+namespace {
+// Stencil state for z-fail shadow volumes (back faces add, front faces subtract
+// where the depth test fails). composite_city_shadows turns the count into shade.
+void begin_shadow_volumes() {
     rlDrawRenderBatchActive();
     glEnable(GL_STENCIL_TEST);
     glStencilMask(0xff);
@@ -3980,6 +4017,43 @@ void draw_city_shadow_volumes(EditorProject& project, const Camera3D& camera, fl
     // and counts the same as the back cap. The face's own lighting already darkens it.
     glEnable(GL_POLYGON_OFFSET_FILL);
     glPolygonOffset(1.0F, 4.0F);
+}
+
+void end_shadow_volumes() {
+    glDisable(GL_POLYGON_OFFSET_FILL);
+    glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
+    glDepthMask(GL_TRUE);
+    glDisable(GL_STENCIL_TEST);
+}
+} // namespace
+
+void draw_building_view_shadow_volume(const EditorProject& project, std::size_t building_index, const GpuBuildingRenderModel& rooms) {
+    // What the city draws for a near building: the shell, stretched past its top,
+    // and the rooms, stretched a fixed 32 units.
+    // ponytail: the shell is the last finished build, so a shell edit shades late.
+    const auto light = Vector3Normalize(game_light_direction());
+    const std::vector<Matrix> transform{building_transform_matrix({}, 0)};
+    begin_shadow_volumes();
+    if (building_index < project.building_gpu_models.size()) {
+        const auto& shell = project.building_gpu_models[building_index];
+        if (!shell.shadow_volume.empty()) {
+            set_shadow_volume_light(light, Vector3Scale(light, -(shell.shadow_top + 32.0F) / std::max(light.y, 0.125F)));
+            draw_gpu_mesh_instances(shell.shadow_volume, transform, GpuSurface::ShadowVolume);
+        }
+    }
+    if (!rooms.shadow_volume.empty()) {
+        set_shadow_volume_light(light, Vector3Scale(light, -32.0F));
+        draw_gpu_mesh_instances(rooms.shadow_volume, transform, GpuSurface::ShadowVolume);
+    }
+    end_shadow_volumes();
+}
+
+void draw_city_shadow_volumes(EditorProject& project, const Camera3D& camera, float max_distance) {
+    if (!project.city) return;
+    refresh_placement_override_models(project);
+    const auto& placement_asset_indices = resolve_placement_asset_indices(project);
+
+    begin_shadow_volumes();
 
     const auto light = Vector3Normalize(game_light_direction());
     const auto sector_extrusion = [&](std::size_t sector) {
@@ -4078,10 +4152,7 @@ void draw_city_shadow_volumes(EditorProject& project, const Camera3D& camera, fl
         draw_street_object_shadow_volumes(project.city_scene_cache, camera,
             range > 0.0F && (max_distance <= 0.0F || range < max_distance) ? range : max_distance, light);
     }
-    glDisable(GL_POLYGON_OFFSET_FILL);
-    glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
-    glDepthMask(GL_TRUE);
-    glDisable(GL_STENCIL_TEST);
+    end_shadow_volumes();
 }
 
 void composite_city_shadows(Vector2 viewport_size) {
@@ -4290,8 +4361,19 @@ GpuBuildingRenderModel& building_tool_floor_preview_model(
     std::optional<std::uint32_t> floor,
     bool roofs
 ) {
+    std::int32_t turns = 0;
+    if (project.city) {
+        const auto& assets = resolve_placement_asset_indices(project);
+        for (std::size_t i = 0; i < assets.size(); ++i) {
+            if (assets[i] == building_index) {
+                turns = project.city->data.buildings[i].rotation & 3;
+                break;
+            }
+        }
+    }
     const bool same_view = project.building_floor_preview_building == building_index &&
-        project.building_floor_preview_floor == floor && project.building_floor_preview_roofs == roofs;
+        project.building_floor_preview_floor == floor && project.building_floor_preview_roofs == roofs &&
+        project.building_floor_preview_turns == turns;
 #ifndef __EMSCRIPTEN__
     // An edit to the shown building rebuilds on a worker; the old mesh draws (and is
     // picked) until the new one arrives. Cells an edit removed stop being picked now.
@@ -4299,7 +4381,7 @@ GpuBuildingRenderModel& building_tool_floor_preview_model(
     if (job.valid() && job.wait_for(std::chrono::seconds{0}) == std::future_status::ready) {
         auto built = job.get();
         // Even when another edit came in, this is newer than what is shown.
-        if (project.building_floor_preview_job_view == std::tuple{building_index, floor, roofs} && same_view) {
+        if (project.building_floor_preview_job_view == std::tuple{building_index, floor, roofs, turns} && same_view) {
             project.building_floor_preview_gpu_model = upload_building_render_model(built.mesh, built.shadow, project.buildings[building_index].data, project);
             std::swap(project.building_floor_preview_render_buffer, built.buffer);
         }
@@ -4315,13 +4397,13 @@ GpuBuildingRenderModel& building_tool_floor_preview_model(
             for (auto& triangle : project.building_floor_preview_render_buffer.triangles) {
                 if (triangle.cell != 0xffffffffU && triangle.cell >= cell_count) triangle.cell = 0xffffffffU;
             }
-            project.building_floor_preview_job_view = {building_index, floor, roofs};
+            project.building_floor_preview_job_view = {building_index, floor, roofs, turns};
             job = std::async(std::launch::async, [building = project.buildings[building_index].data, blocks = shared_block_meshes(project),
-                                                     templates = shared_buildblock_templates(project), floor, roofs] {
+                                                     templates = shared_buildblock_templates(project), floor, roofs, turns] {
                 PreparedRenderBuild built;
-                built.buffer = select_building_lod(build_native_building_render_buffer(building, *blocks, *templates, floor, roofs), BuildingLod::Near);
+                built.buffer = select_building_lod(build_native_building_render_buffer(building, *blocks, *templates, floor, roofs, turns), BuildingLod::Near);
                 built.mesh = prepare_gpu_mesh(built.buffer, false);
-                built.shadow = prepare_shadow_volume(built.buffer, false);
+                built.shadow = prepare_room_shadow_volume(built.buffer);
                 release_shadow_volume(built.buffer);
                 return built;
             });
@@ -4337,15 +4419,18 @@ GpuBuildingRenderModel& building_tool_floor_preview_model(
             blocks,
             templates,
             floor,
-            roofs), BuildingLod::Near);
+            roofs,
+            turns), BuildingLod::Near);
         project.building_floor_preview_gpu_model = upload_building_render_model(
-            project.building_floor_preview_render_buffer,
+            prepare_gpu_mesh(project.building_floor_preview_render_buffer, false),
+            prepare_room_shadow_volume(project.building_floor_preview_render_buffer),
             project.buildings[building_index].data,
             project);
         release_shadow_volume(project.building_floor_preview_render_buffer);
         project.building_floor_preview_building = building_index;
         project.building_floor_preview_floor = floor;
         project.building_floor_preview_roofs = roofs;
+        project.building_floor_preview_turns = turns;
         project.building_floor_preview_dirty = false;
     }
     return project.building_floor_preview_gpu_model;

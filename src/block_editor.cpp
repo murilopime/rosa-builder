@@ -12,6 +12,7 @@
 #include <array>
 #include <cfloat>
 #include <cmath>
+#include <cstdio>
 #include <optional>
 #include <string>
 #include <vector>
@@ -24,10 +25,17 @@ constexpr float kUnit = 4.0F;  // world units per block cell in the viewport
 // Box record corners: 0..3 are the bottom ring and 4..7 the ring above it
 // (kNativeCubeCorner order). Side bits follow the game's face table.
 constexpr std::array<const char*, 6> kBoxSideNames{"Bottom (-Y)", "+Z side", "-X side", "-Z side", "+X side", "Top (+Y)"};
+// The corners of each box side, in side-bit order (emit_sbl_box_faces).
+constexpr std::array<std::array<std::size_t, 4>, 6> kBoxSideCorners{{
+    {{3, 2, 1, 0}}, {{7, 6, 2, 3}}, {{4, 7, 3, 0}}, {{5, 4, 0, 1}}, {{6, 5, 1, 2}}, {{4, 5, 6, 7}},
+}};
 // Header side flags, in file order (build_exterior_block_faces).
 constexpr std::array<const char*, 6> kExteriorSideNames{"Bottom (-Y)", "Top (+Y)", "+Z side", "-X side", "-Z side", "+X side"};
 
 std::vector<BlockVertexRef> element_vertices(const SblBlockMesh& block, BlockElementKind kind, std::size_t index);
+std::vector<std::pair<BlockElementKind, std::size_t>> selected_elements(const EditorUi& ui);
+void select_whole_surfaces(const SblBlockMesh& block, EditorUi& ui);
+void add_vertices(std::vector<BlockVertexRef>& selection, const std::vector<BlockVertexRef>& refs);
 
 SblBlockMesh* selected_block(EditorProject& project, EditorUi& ui) {
     if (project.blocks.empty()) return nullptr;
@@ -98,12 +106,29 @@ bool draw_patch_uv_canvas(SblAuthoredPatch& patch, const Texture2D* texture) {
     const bool flat = patch_is_flat(patch);
     static constexpr std::array<std::size_t, 4> kCorners{0, 3, 15, 12};
     const auto editable = [&](std::size_t i) { return !flat || std::ranges::find(kCorners, i) != kCorners.end(); };
+    // Along a direction of order 1 the patch only uses the end points' UVs (see
+    // bezier1d), and files can hold anything (often 0, 0) in the points between. Draw
+    // the grid the way the patch uses it.
+    const auto shown = [&] {
+        std::array<Vec2f, 16> uv{};
+        for (std::size_t i = 0; i < 16U; ++i) uv[i] = {points[i].u, points[i].v};
+        const auto lerp = [](Vec2f a, Vec2f b, float t) { return Vec2f{a.u + (b.u - a.u) * t, a.v + (b.v - a.v) * t}; };
+        for (std::size_t i = 0; i < 16U; ++i) {
+            const auto row = i / 4U, column = i % 4U;
+            if (patch.column_order == 1U) uv[i] = lerp(uv[row * 4U], uv[row * 4U + 3U], static_cast<float>(column) / 3.0F);
+        }
+        for (std::size_t i = 0; i < 16U; ++i) {
+            const auto row = i / 4U, column = i % 4U;
+            if (patch.row_order == 1U) uv[i] = lerp(uv[column], uv[12U + column], static_cast<float>(row) / 3.0F);
+        }
+        return uv;
+    }();
     // The view covers the 0-1 square and every point, and holds still during a drag.
     static int dragging = -1;  // a point, -2 for all of them, -1 for none
     static float view_u = 0.0F, view_v = 0.0F, view_span = 1.0F;
     if (dragging == -1) {
         float u0 = 0.0F, v0 = 0.0F, u1 = 1.0F, v1 = 1.0F;
-        for (const auto& p : points) {
+        for (const auto& p : shown) {
             u0 = std::min(u0, p.u); u1 = std::max(u1, p.u);
             v0 = std::min(v0, p.v); v1 = std::max(v1, p.v);
         }
@@ -128,9 +153,9 @@ bool draw_patch_uv_canvas(SblAuthoredPatch& patch, const Texture2D* texture) {
     draw->AddRect(at(0.0F, 0.0F), at(1.0F, 1.0F), IM_COL32(255, 255, 255, 90));
     for (std::size_t row = 0; row < 4; ++row) {
         for (std::size_t column = 0; column < 4; ++column) {
-            const auto& p = points[row * 4 + column];
-            if (column < 3) draw->AddLine(at(p.u, p.v), at(points[row * 4 + column + 1].u, points[row * 4 + column + 1].v), IM_COL32(255, 170, 60, 220), 1.5F);
-            if (row < 3) draw->AddLine(at(p.u, p.v), at(points[(row + 1) * 4 + column].u, points[(row + 1) * 4 + column].v), IM_COL32(255, 170, 60, 220), 1.5F);
+            const auto& p = shown[row * 4 + column];
+            if (column < 3) draw->AddLine(at(p.u, p.v), at(shown[row * 4 + column + 1].u, shown[row * 4 + column + 1].v), IM_COL32(255, 170, 60, 220), 1.5F);
+            if (row < 3) draw->AddLine(at(p.u, p.v), at(shown[(row + 1) * 4 + column].u, shown[(row + 1) * 4 + column].v), IM_COL32(255, 170, 60, 220), 1.5F);
         }
     }
     const auto mouse = ImGui::GetIO().MousePos;
@@ -595,9 +620,33 @@ void draw_block_inspector(EditorProject& project, EditorUi& ui, std::string& sta
             }
         }
         ImGui::SameLine();
-        if (ImGui::RadioButton("Surfaces##block_mode", &mode, 1)) ui.block_vertex_mode = false;
+        if (ImGui::RadioButton("Surfaces##block_mode", &mode, 1)) {
+            ui.block_vertex_mode = false;
+            select_whole_surfaces(*block, ui);
+        }
         ImGui::SameLine();
         ImGui::TextDisabled("(Tab)");
+        {
+            static constexpr std::array<float, 7> steps{1.0F / 64.0F, 1.0F / 32.0F, 1.0F / 16.0F, 1.0F / 8.0F, 0.25F, 0.5F, 1.0F};
+            static constexpr std::array<const char*, 7> step_labels{"1/64 cell", "1/32 cell", "1/16 cell", "1/8 cell", "1/4 cell", "1/2 cell", "1 cell"};
+            int step = static_cast<int>(std::ranges::min_element(steps, {}, [&](float v) { return std::abs(v - ui.block_snap); }) - steps.begin());
+            ImGui::SetNextItemWidth(ImGui::GetFontSize() * 7.0F);
+            if (ImGui::Combo("Snap##block_snap", &step, step_labels.data(), static_cast<int>(step_labels.size()))) ui.block_snap = steps[static_cast<std::size_t>(step)];
+            if (ImGui::IsItemHovered()) ImGui::SetTooltip("How far G, the arrows, and the arrow keys move in one step. Shift skips snapping while dragging.");
+            ImGui::SameLine();
+            static constexpr std::array<float, 5> angles{1.0F, 5.0F, 15.0F, 45.0F, 90.0F};
+            static constexpr std::array<const char*, 5> angle_labels{"1\xC2\xB0", "5\xC2\xB0", "15\xC2\xB0", "45\xC2\xB0", "90\xC2\xB0"};
+            int angle = static_cast<int>(std::ranges::min_element(angles, {}, [&](float v) { return std::abs(v - ui.block_rotate_snap); }) - angles.begin());
+            ImGui::SetNextItemWidth(ImGui::GetFontSize() * 4.5F);
+            if (ImGui::Combo("Turn##block_rotate_snap", &angle, angle_labels.data(), static_cast<int>(angle_labels.size()))) ui.block_rotate_snap = angles[static_cast<std::size_t>(angle)];
+            if (ImGui::IsItemHovered()) ImGui::SetTooltip("The step R turns by.");
+            ImGui::SetNextItemWidth(ImGui::GetFontSize() * 7.0F);
+            ImGui::Combo("Snap to##block_snap_target", &ui.block_snap_target, "Grid\0Vertices\0Edges\0");
+            if (ImGui::IsItemHovered()) ImGui::SetTooltip("Vertices and Edges put the grabbed point on the nearest other point or edge under the cursor; away from them, the grid applies.");
+            ImGui::SameLine();
+            ImGui::Checkbox("Normals##block_normals", &ui.block_show_normals);
+            if (ImGui::IsItemHovered()) ImGui::SetTooltip("Draw a short line out of the front of every face.");
+        }
         ImGui::Checkbox("Textured##block_textured", &ui.block_textured);
         if (ImGui::IsItemHovered()) ImGui::SetTooltip("Show each face with the texture picked for its slot below.");
         if (ui.block_textured && ImGui::TreeNode("Slot textures##block_slots")) {
@@ -647,6 +696,17 @@ void draw_block_inspector(EditorProject& project, EditorUi& ui, std::string& sta
             block = &project.blocks[ui.selected_block].data;
         }
         if (ImGui::IsItemHovered()) ImGui::SetTooltip("An extra box from 8 corners, each side a quad; good for tables, posts, steps.");
+        ImGui::SameLine();
+        ImGui::BeginDisabled(!ui.block_vertex_mode || ui.block_selected_vertices.size() < 3U);
+        if (ImGui::Button(ICON_FA_PLUS " Face")) {
+            status = fill_block_face(project, ui);
+            block = &project.blocks[ui.selected_block].data;
+        }
+        ImGui::EndDisabled();
+        if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
+            ImGui::SetTooltip("In point mode (Tab), pick 3 or 4 points.\n"
+                              "The 4 corners of a box side that is off turn that side back on.\n"
+                              "Any other points become a new flat patch; Flip turns it round.");
 
         if (ImGui::BeginListBox("##block_elements", ImVec2(-FLT_MIN, 6.0F * ImGui::GetTextLineHeightWithSpacing()))) {
             for (std::size_t i = 0; i < block->authored_patches.size(); ++i) {
@@ -697,10 +757,10 @@ void draw_block_inspector(EditorProject& project, EditorUi& ui, std::string& sta
             ImGui::TextWrapped(ui.block_vertex_mode
                 ? "Points: click a point (Shift adds), drag one to move it, or drag a box on empty space. Ctrl+A picks all, Alt+A none. "
                   "G moves, S scales, R rotates (X/Y/Z lock an axis, click or Enter keeps, Esc cancels, Shift skips snapping). "
-                  "Arrow keys and PgUp/PgDn nudge 1/8 cell. Tab switches to whole surfaces."
-                : "Surfaces: drag an arrow to move, a white cube to resize a box, an orange dot to move a point. "
+                  "Arrow keys and PgUp/PgDn nudge one snap step. Tab switches to whole surfaces."
+                : "Surfaces: click one (Shift adds), or drag a box over several. Drag an arrow to move, a white cube to resize a box, an orange dot to move a point. "
                   "G moves, S scales, R rotates (X/Y/Z lock an axis, click or Enter keeps, Esc cancels, Shift skips snapping). "
-                  "Arrow keys and PgUp/PgDn nudge 1/8 cell. Tab switches to points.");
+                  "Arrow keys and PgUp/PgDn nudge one snap step. Tab switches to points.");
             if (patch_selected) {
                 auto& patch = block->authored_patches[ui.block_element_index];
                 // The view's texture for the patch's slot (View > Slot textures).
@@ -715,33 +775,51 @@ void draw_block_inspector(EditorProject& project, EditorUi& ui, std::string& sta
     if (changed) mark_block_changed(project, ui, *block);
 }
 
+// Copies every selected surface a little to the side and selects the copies.
 void duplicate_block_element(EditorProject& project, EditorUi& ui) {
     auto* block = selected_block(project, ui);
     if (block == nullptr) return;
-    if (ui.block_element == BlockElementKind::Patch && ui.block_element_index < block->authored_patches.size()) {
-        block->authored_patches.push_back(block->authored_patches[ui.block_element_index]);
-        ui.block_element_index = block->authored_patches.size() - 1U;
-    } else if (ui.block_element == BlockElementKind::Box && ui.block_element_index < block->lights.size()) {
-        block->lights.push_back(block->lights[ui.block_element_index]);
-        ui.block_element_index = block->lights.size() - 1U;
-    } else {
-        return;
+    std::vector<BlockVertexRef> copies;
+    for (const auto& [kind, index] : selected_elements(ui)) {
+        std::size_t copy = 0;
+        if (kind == BlockElementKind::Patch && index < block->authored_patches.size()) {
+            block->authored_patches.push_back(block->authored_patches[index]);
+            copy = block->authored_patches.size() - 1U;
+        } else if (kind == BlockElementKind::Box && index < block->lights.size()) {
+            block->lights.push_back(block->lights[index]);
+            copy = block->lights.size() - 1U;
+        } else {
+            continue;
+        }
+        translate_element(*block, kind, copy, {0.125F, 0.0F, 0.125F});
+        const auto points = element_vertices(*block, kind, copy);
+        copies.insert(copies.end(), points.begin(), points.end());
+        ui.block_element = kind;
+        ui.block_element_index = copy;
     }
-    translate_element(*block, ui.block_element, ui.block_element_index, {0.125F, 0.0F, 0.125F});
-    ui.block_selected_vertices = element_vertices(*block, ui.block_element, ui.block_element_index);
+    if (copies.empty()) return;
+    ui.block_selected_vertices = std::move(copies);
     mark_block_changed(project, ui, *block);
 }
 
+// Removes every selected surface, highest index first so the others keep theirs.
 void delete_block_element(EditorProject& project, EditorUi& ui) {
     auto* block = selected_block(project, ui);
     if (block == nullptr) return;
-    if (ui.block_element == BlockElementKind::Patch && ui.block_element_index < block->authored_patches.size()) {
-        block->authored_patches.erase(block->authored_patches.begin() + static_cast<std::ptrdiff_t>(ui.block_element_index));
-    } else if (ui.block_element == BlockElementKind::Box && ui.block_element_index < block->lights.size()) {
-        block->lights.erase(block->lights.begin() + static_cast<std::ptrdiff_t>(ui.block_element_index));
-    } else {
-        return;
+    auto elements = selected_elements(ui);
+    std::ranges::sort(elements, std::greater{}, [](const auto& e) { return e.second; });
+    bool changed = false;
+    for (const auto& [kind, index] : elements) {
+        if (kind == BlockElementKind::Patch && index < block->authored_patches.size()) {
+            block->authored_patches.erase(block->authored_patches.begin() + static_cast<std::ptrdiff_t>(index));
+        } else if (kind == BlockElementKind::Box && index < block->lights.size()) {
+            block->lights.erase(block->lights.begin() + static_cast<std::ptrdiff_t>(index));
+        } else {
+            continue;
+        }
+        changed = true;
     }
+    if (!changed) return;
     ui.block_element = BlockElementKind::None;
     // Indices after the removed surface shift, so the old points no longer match.
     ui.block_selected_vertices.clear();
@@ -777,6 +855,31 @@ std::vector<BlockVertexRef> element_vertices(const SblBlockMesh& block, BlockEle
     return refs;
 }
 
+// The surfaces picked in surface mode: every patch or box with a point in the
+// selection, or the one clicked surface.
+std::vector<std::pair<BlockElementKind, std::size_t>> selected_elements(const EditorUi& ui) {
+    std::vector<std::pair<BlockElementKind, std::size_t>> elements;
+    // Point mode keeps one current surface for Delete and Duplicate.
+    if (ui.block_vertex_mode) {
+        if (ui.block_element != BlockElementKind::None) elements.emplace_back(ui.block_element, ui.block_element_index);
+        return elements;
+    }
+    for (const auto& ref : ui.block_selected_vertices) {
+        if (std::ranges::find(elements, std::pair{ref.kind, ref.element}) == elements.end()) elements.emplace_back(ref.kind, ref.element);
+    }
+    if (elements.empty() && ui.block_element != BlockElementKind::None) elements.emplace_back(ui.block_element, ui.block_element_index);
+    return elements;
+}
+
+// Leaving point mode: every surface with a picked point is picked whole.
+void select_whole_surfaces(const SblBlockMesh& block, EditorUi& ui) {
+    std::vector<BlockVertexRef> whole;
+    for (const auto& [kind, index] : selected_elements(ui)) add_vertices(whole, element_vertices(block, kind, index));
+    ui.block_selected_vertices = std::move(whole);
+}
+
+bool several_surfaces(const EditorUi& ui) { return !ui.block_vertex_mode && selected_elements(ui).size() > 1U; }
+
 Vec3f* vertex_ptr(SblBlockMesh& block, const BlockVertexRef& ref) {
     if (ref.kind == BlockElementKind::Patch && ref.element < block.authored_patches.size() &&
         ref.point < block.authored_patches[ref.element].control_points.size()) {
@@ -792,7 +895,7 @@ Vec3f* vertex_ptr(SblBlockMesh& block, const BlockVertexRef& ref) {
 // the selected patch or box, in element order (the handles index into it).
 std::vector<BlockVertexRef> transform_targets(SblBlockMesh& block, const EditorUi& ui) {
     std::vector<BlockVertexRef> refs;
-    if (ui.block_vertex_mode) {
+    if (ui.block_vertex_mode || several_surfaces(ui)) {
         for (const auto& ref : ui.block_selected_vertices) {
             if (vertex_ptr(block, ref) != nullptr) refs.push_back(ref);
         }
@@ -834,7 +937,7 @@ void reblend_moved_flat_patches(SblBlockMesh& block, const std::vector<BlockVert
 void nudge_block_element(EditorProject& project, EditorUi& ui, Vec3f delta) {
     auto* block = selected_block(project, ui);
     if (block == nullptr) return;
-    if (ui.block_vertex_mode) {
+    if (ui.block_vertex_mode || several_surfaces(ui)) {
         const auto refs = transform_targets(*block, ui);
         if (refs.empty()) return;
         for (auto* point : points_of(*block, refs)) *point = {point->x + delta.x, point->y + delta.y, point->z + delta.z};
@@ -895,7 +998,7 @@ std::vector<BlockHandle> block_handles(SblBlockMesh& block, const EditorUi& ui, 
         axis_ref(tip, axis) += length;
         handles.push_back({axis, tip, axis, {}});
     }
-    if (ui.block_vertex_mode) return handles;
+    if (ui.block_vertex_mode || several_surfaces(ui)) return handles;
     if (ui.block_element == BlockElementKind::Box) {
         const auto lo_hi = box_bounds(block.lights[ui.block_element_index]);
         for (int face = 0; face < 6; ++face) {
@@ -1011,6 +1114,11 @@ void apply_block_transform(const SblBlockMesh& source, EditorUi& ui, const Camer
     const auto pivot = center_of(start_points);
     const auto pivot_screen = to_screen(camera, pivot, viewport_size).value_or(ui.block_transform_mouse);
     const auto moved = [&](std::size_t i) { return moving.empty() || std::ranges::find(moving, i) != moving.end(); };
+    ui.block_transform_pivot = to_world(pivot);
+    ui.block_transform_pivot_screen = pivot_screen;
+    ui.block_transform_shown_axis = axis;
+    const char* axis_name = axis == 0 ? "  along X" : axis == 1 ? "  along Y" : axis == 2 ? "  along Z" : "";
+    char readout[128] = "";
 
     if (ui.block_transform == BlockTransform::Grab) {
         Vec3f delta{};
@@ -1035,13 +1143,68 @@ void apply_block_transform(const SblBlockMesh& source, EditorUi& ui, const Camer
             const auto a = hit(ui.block_transform_mouse), b = hit(mouse);
             if (a && b) delta = {(b->x - a->x) / kUnit, (b->y - a->y) / kUnit, (b->z - a->z) / kUnit};
         }
-        delta = {snap(delta.x, 1.0F / 16.0F, free), snap(delta.y, 1.0F / 16.0F, free), snap(delta.z, 1.0F / 16.0F, free)};
+        // Snap to another point or edge under the cursor: the moved point nearest where
+        // the drag started lands on it. Otherwise the grid.
+        std::optional<Vec3f> snapped;
+        if (!free && ui.block_snap_target != 0) {
+            std::size_t grabbed = 0;
+            float grabbed_distance = FLT_MAX;
+            for (std::size_t i = 0; i < start_points.size(); ++i) {
+                if (!moved(i)) continue;
+                if (const auto at = to_screen(camera, *start_points[i], viewport_size)) {
+                    const float d = Vector2Distance(*at, ui.block_transform_mouse);
+                    if (d < grabbed_distance) { grabbed_distance = d; grabbed = i; }
+                }
+            }
+            const auto is_moving = [&](Vec3f p) {
+                for (std::size_t i = 0; i < start_points.size(); ++i) {
+                    if (moved(i) && distance(*start_points[i], p) < 1e-5F) return true;
+                }
+                return false;
+            };
+            float best = 14.0F;
+            const auto consider = [&](Vec3f candidate) {
+                if (const auto at = to_screen(camera, candidate, viewport_size); at && Vector2Distance(*at, mouse) < best) {
+                    best = Vector2Distance(*at, mouse);
+                    snapped = candidate;
+                }
+            };
+            for (const auto& face : start.faces) {
+                for (std::size_t k = 0; k < face.vertices.size(); ++k) {
+                    const auto a = face.vertices[k], b = face.vertices[(k + 1) % face.vertices.size()];
+                    if (ui.block_snap_target == 1) {
+                        if (!is_moving(a)) consider(a);
+                        continue;
+                    }
+                    if (is_moving(a) || is_moving(b)) continue;
+                    // The point on the edge nearest the cursor, found on screen.
+                    const auto sa = to_screen(camera, a, viewport_size), sb = to_screen(camera, b, viewport_size);
+                    if (!sa || !sb) continue;
+                    const auto ab = Vector2Subtract(*sb, *sa);
+                    const float length = Vector2LengthSqr(ab);
+                    const float t = length > 1e-6F ? std::clamp(Vector2DotProduct(Vector2Subtract(mouse, *sa), ab) / length, 0.0F, 1.0F) : 0.0F;
+                    consider({a.x + (b.x - a.x) * t, a.y + (b.y - a.y) * t, a.z + (b.z - a.z) * t});
+                }
+            }
+            if (snapped && grabbed_distance < FLT_MAX) {
+                const auto from = *start_points[grabbed];
+                Vec3f to{snapped->x - from.x, snapped->y - from.y, snapped->z - from.z};
+                // An axis lock keeps only that part of the move.
+                if (axis >= 0) for (int a = 0; a < 3; ++a) if (a != axis) axis_ref(to, a) = 0.0F;
+                delta = to;
+            } else {
+                snapped.reset();
+            }
+        }
+        if (!snapped) delta = {snap(delta.x, ui.block_snap, free), snap(delta.y, ui.block_snap, free), snap(delta.z, ui.block_snap, free)};
+        std::snprintf(readout, sizeof(readout), "Move  X %.4g  Y %.4g  Z %.4g cells%s", delta.x, delta.y, delta.z, axis_name);
         for (std::size_t i = 0; i < points.size(); ++i) {
             if (moved(i)) *points[i] = {start_points[i]->x + delta.x, start_points[i]->y + delta.y, start_points[i]->z + delta.z};
         }
     } else if (ui.block_transform == BlockTransform::Scale) {
         const float from = std::max(4.0F, Vector2Distance(ui.block_transform_mouse, pivot_screen));
         const float factor = snap(Vector2Distance(mouse, pivot_screen) / from, 0.125F, free);
+        std::snprintf(readout, sizeof(readout), "Scale  %.4g%s", factor, axis_name);
         for (std::size_t i = 0; i < points.size(); ++i) {
             auto p = *start_points[i];
             for (int a = 0; a < 3; ++a) {
@@ -1053,8 +1216,9 @@ void apply_block_transform(const SblBlockMesh& source, EditorUi& ui, const Camer
     } else if (ui.block_transform == BlockTransform::Rotate) {
         const auto a0 = std::atan2(ui.block_transform_mouse.y - pivot_screen.y, ui.block_transform_mouse.x - pivot_screen.x);
         const auto a1 = std::atan2(mouse.y - pivot_screen.y, mouse.x - pivot_screen.x);
-        const float angle = snap(a0 - a1, 15.0F * DEG2RAD, free);
+        const float angle = snap(a0 - a1, ui.block_rotate_snap * DEG2RAD, free);
         const Vector3 around = axis == 0 ? Vector3{1, 0, 0} : axis == 2 ? Vector3{0, 0, 1} : Vector3{0, 1, 0};
+        std::snprintf(readout, sizeof(readout), "Rotate  %.4g\xC2\xB0  around %c", angle * RAD2DEG, axis == 0 ? 'X' : axis == 2 ? 'Z' : 'Y');
         for (std::size_t i = 0; i < points.size(); ++i) {
             const Vector3 offset{start_points[i]->x - pivot.x, start_points[i]->y - pivot.y, start_points[i]->z - pivot.z};
             const auto turned = Vector3RotateByAxisAngle(offset, around, angle);
@@ -1068,6 +1232,7 @@ void apply_block_transform(const SblBlockMesh& source, EditorUi& ui, const Camer
     reblend_moved_flat_patches(preview, moved_refs);
     refresh_sbl_block_faces(preview);
     ui.block_transform_preview = std::move(preview);
+    ui.block_transform_readout = std::string{readout} + (free ? "   (Shift: no snapping)" : "   X/Y/Z lock, Shift free, Enter/click keep, Esc/right-click cancel");
 }
 
 void end_block_transform(EditorProject& project, EditorUi& ui, bool keep) {
@@ -1159,6 +1324,91 @@ void add_block_box(EditorProject& project, EditorUi& ui) {
     mark_block_changed(project, ui, *block);
 }
 
+// From the picked points: the four corners of a box side that is off turn it on;
+// otherwise 3 or 4 separate points make a new flat patch (3 repeat the last corner)
+// in the first point's texture slot. Like box sides, whose first three corners turn
+// toward the inside, the patch faces away from its box's centre or the block's.
+std::string fill_block_face(EditorProject& project, EditorUi& ui) {
+    end_block_transform(project, ui, false);
+    auto* block = selected_block(project, ui);
+    if (block == nullptr) return "Pick a block first";
+    const auto& refs = ui.block_selected_vertices;
+    std::vector<Vector3> points;
+    for (const auto& ref : refs) {
+        const auto* p = vertex_ptr(*block, ref);
+        if (p == nullptr) continue;
+        const Vector3 point{p->x, p->y, p->z};
+        if (std::ranges::none_of(points, [&](Vector3 q) { return Vector3Distance(point, q) < 1e-4F; })) points.push_back(point);
+    }
+    if (points.size() < 3U || points.size() > 4U) return "Fill face needs 3 or 4 picked points in different places";
+    const bool one_box = std::ranges::all_of(refs, [&](const BlockVertexRef& ref) {
+        return ref.kind == BlockElementKind::Box && ref.element == refs.front().element && ref.element < block->lights.size();
+    });
+    if (one_box && refs.size() == 4U) {
+        auto& box = block->lights[refs.front().element];
+        for (std::uint32_t side = 0; side < 6U; ++side) {
+            const bool match = std::ranges::all_of(kBoxSideCorners[side], [&](std::size_t corner) {
+                return std::ranges::any_of(refs, [&](const BlockVertexRef& ref) { return ref.point == corner; });
+            });
+            if (!match) continue;
+            if ((box.final_value & (1U << side)) != 0U) return std::string{"That box side is already on: "} + kBoxSideNames[side];
+            box.final_value |= 1U << side;
+            mark_block_changed(project, ui, *block);
+            return std::string{"Turned on box side: "} + kBoxSideNames[side];
+        }
+    }
+
+    Vector3 centre{};
+    for (const auto& point : points) centre = Vector3Add(centre, Vector3Scale(point, 1.0F / static_cast<float>(points.size())));
+    Vector3 normal{};
+    for (std::size_t i = 0; i < points.size(); ++i)
+        for (std::size_t j = i + 1U; j < points.size(); ++j) {
+            const auto n = Vector3CrossProduct(Vector3Subtract(points[i], centre), Vector3Subtract(points[j], centre));
+            if (Vector3Length(n) > Vector3Length(normal)) normal = n;
+        }
+    if (Vector3Length(normal) < 1e-6F) return "The picked points are on one line";
+    // Round the centre, in the plane, from the first point.
+    const auto u = Vector3Normalize(Vector3Subtract(points[0], centre));
+    const auto v = Vector3CrossProduct(Vector3Normalize(normal), u);
+    const auto angle = [&](Vector3 p) { const auto d = Vector3Subtract(p, centre); return std::atan2(Vector3DotProduct(d, v), Vector3DotProduct(d, u)); };
+    std::ranges::sort(points, {}, angle);
+    if (points.size() == 3U) points.push_back(points.back());
+
+    Vector3 inside{static_cast<float>(block->width) / 2.0F, static_cast<float>(block->height) / 2.0F, static_cast<float>(block->depth) / 2.0F};
+    if (one_box) {
+        const auto [lo, hi] = box_bounds(block->lights[refs.front().element]);
+        inside = {(lo.x + hi.x) / 2.0F, (lo.y + hi.y) / 2.0F, (lo.z + hi.z) / 2.0F};
+    }
+    const auto& first = refs.front();
+    SblAuthoredPatch patch{};
+    patch.column_tess = patch.row_tess = 1;
+    patch.normal_flag_b = 1;
+    patch.normal_flag_a = first.kind == BlockElementKind::Patch && first.element < block->authored_patches.size()
+        ? block->authored_patches[first.element].normal_flag_a & 0xffffU
+        : first.kind == BlockElementKind::Box && first.element < block->lights.size() ? block->lights[first.element].scalars[0] & 0xffffU : 0U;
+    const auto build = [&] {
+        const auto at = [&](std::size_t i) { return Vec3f{points[i].x, points[i].y, points[i].z}; };
+        set_patch_quad(patch, at(0), at(1), at(2), at(3));
+    };
+    build();
+    // The made face's turn (Newell), so the check holds whichever way the patch lays out its corners.
+    Vector3 turn{};
+    for (const auto& face : sbl_patch_faces(patch))
+        for (std::size_t k = 0; k < face.vertices.size(); ++k) {
+            const auto& a = face.vertices[k];
+            const auto& b = face.vertices[(k + 1U) % face.vertices.size()];
+            turn = Vector3Add(turn, Vector3CrossProduct({a.x, a.y, a.z}, {b.x, b.y, b.z}));
+        }
+    if (Vector3DotProduct(turn, Vector3Subtract(inside, centre)) < 0.0F) {
+        std::ranges::reverse(points);
+        build();
+    }
+    block->authored_patches.push_back(std::move(patch));
+    select_element(*block, ui, BlockElementKind::Patch, block->authored_patches.size() - 1U);
+    mark_block_changed(project, ui, *block);
+    return "Added a patch from the picked points";
+}
+
 void paint_block_element(EditorProject& project, EditorUi& ui, std::uint32_t slot) {
     auto* block = selected_block(project, ui);
     if (block == nullptr || slot > 7U) return;
@@ -1197,6 +1447,25 @@ void block_editor_press(EditorProject& project, EditorUi& ui, const Camera3D& ca
         paint_block_element(project, ui, ui.block_paint_slot);
         return;
     }
+    if (ui.block_erase_faces) {
+        pick_block_element(project, ui, get_viewport_mouse_ray(camera, mouse, viewport_size));
+        if (ui.block_element == BlockElementKind::Box && ui.block_element_index < block->lights.size()) {
+            // The hit face is the n-th side that is still on.
+            auto& box = block->lights[ui.block_element_index];
+            for (std::uint32_t bit = 0, seen = 0; bit < 6U; ++bit) {
+                if ((box.final_value & (1U << bit)) == 0U) continue;
+                if (seen++ == ui.block_element_face) {
+                    box.final_value &= ~(1U << bit);
+                    mark_block_changed(project, ui, *block);
+                    break;
+                }
+            }
+        } else if (ui.block_element == BlockElementKind::Patch) {
+            ui.block_selected_vertices.clear();
+            delete_block_element(project, ui);
+        }
+        return;
+    }
     if (const auto handle = handle_under_mouse(*block, ui, camera, mouse, viewport_size)) {
         ui.block_transform = BlockTransform::Grab;
         ui.block_transform_axis = handle->axis;
@@ -1207,7 +1476,10 @@ void block_editor_press(EditorProject& project, EditorUi& ui, const Camera3D& ca
         return;
     }
     if (!ui.block_vertex_mode) {
-        pick_block_element(project, ui, get_viewport_mouse_ray(camera, mouse, viewport_size));
+        // Surfaces are picked on release: a click picks one (Shift adds or removes
+        // it), a drag picks every surface the box touches.
+        ui.box_select_active = true;
+        ui.box_select_start = mouse;
         return;
     }
     const bool shift = IsKeyDown(KEY_LEFT_SHIFT) || IsKeyDown(KEY_RIGHT_SHIFT);
@@ -1261,6 +1533,12 @@ void block_editor_update(EditorProject& project, EditorUi& ui, const Camera3D& c
                 const auto at = to_screen(camera, *vertex_ptr(*block, ref), viewport_size);
                 if (at && at->x >= x0 && at->x <= x1 && at->y >= y0 && at->y <= y1) inside.push_back(ref);
             }
+            if (!ui.block_vertex_mode) {
+                // Surface mode takes whole surfaces: every one with a point in the box.
+                std::vector<BlockVertexRef> whole;
+                for (const auto& ref : inside) add_vertices(whole, element_vertices(*block, ref.kind, ref.element));
+                inside = std::move(whole);
+            }
             if (!shift) ui.block_selected_vertices.clear();
             add_vertices(ui.block_selected_vertices, inside);
             if (!inside.empty()) {
@@ -1269,16 +1547,25 @@ void block_editor_update(EditorProject& project, EditorUi& ui, const Camera3D& c
             }
         } else {
             // A click on a surface selects all of its points; on nothing, clears.
+            // Shift+click on a selected surface takes it out again.
             pick_block_element(project, ui, get_viewport_mouse_ray(camera, mouse, viewport_size));
             if (!shift) ui.block_selected_vertices.clear();
             if (ui.block_element != BlockElementKind::None) {
-                add_vertices(ui.block_selected_vertices, element_vertices(*block, ui.block_element, ui.block_element_index));
+                const auto points = element_vertices(*block, ui.block_element, ui.block_element_index);
+                auto& selection = ui.block_selected_vertices;
+                if (shift && !points.empty() && std::ranges::find(selection, points.front()) != selection.end()) {
+                    std::erase_if(selection, [&](const BlockVertexRef& ref) { return std::ranges::find(points, ref) != points.end(); });
+                    ui.block_element = selection.empty() ? BlockElementKind::None : selection.back().kind;
+                    ui.block_element_index = selection.empty() ? 0U : selection.back().element;
+                } else {
+                    add_vertices(selection, points);
+                }
             }
         }
     }
     const bool typing = ImGui::GetIO().WantTextInput;
     const bool command = IsKeyDown(KEY_LEFT_CONTROL) || IsKeyDown(KEY_RIGHT_CONTROL) || IsKeyDown(KEY_LEFT_SUPER) || IsKeyDown(KEY_RIGHT_SUPER);
-    if (ui.block_paint_faces && ui.block_transform == BlockTransform::None) {
+    if ((ui.block_paint_faces || ui.block_erase_faces) && ui.block_transform == BlockTransform::None) {
         ui.block_hover_handle = -1;
         ui.block_hover_vertex.reset();
         return;
@@ -1291,6 +1578,7 @@ void block_editor_update(EditorProject& project, EditorUi& ui, const Camera3D& c
             if (IsKeyPressed(KEY_TAB)) {
                 // Tab switches between picking points and picking whole surfaces.
                 ui.block_vertex_mode = !ui.block_vertex_mode;
+                if (!ui.block_vertex_mode) select_whole_surfaces(*block, ui);
                 if (ui.block_vertex_mode && ui.block_selected_vertices.empty() && ui.block_element != BlockElementKind::None) {
                     ui.block_selected_vertices = element_vertices(*block, ui.block_element, ui.block_element_index);
                 }
@@ -1351,14 +1639,36 @@ void draw_block_editor_view(EditorProject& project, const EditorUi& ui) {
     for (std::uint32_t z = 1; z < block.depth; ++z) {
         DrawLine3D({0.0F, 0.0F, static_cast<float>(z) * kUnit}, {size.x, 0.0F, static_cast<float>(z) * kUnit}, Color{235, 235, 240, 70});
     }
+    // Each face's front: a short line from its middle along its normal.
+    if (ui.block_show_normals) {
+        for (const auto& face : block.faces) {
+            if (face.vertices.size() < 3) continue;
+            const auto& v = face.vertices;
+            Vec3f mid{};
+            for (const auto& p : v) mid = {mid.x + p.x, mid.y + p.y, mid.z + p.z};
+            const float n = static_cast<float>(v.size());
+            const Vector3 centre = to_world({mid.x / n, mid.y / n, mid.z / n});
+            const auto normal = Vector3Normalize(Vector3CrossProduct(Vector3Subtract(to_world(v[1]), to_world(v[0])),
+                Vector3Subtract(to_world(v[2]), to_world(v[0]))));
+            DrawLine3D(centre, Vector3Add(centre, Vector3Scale(normal, kUnit * 0.2F)), Color{90, 220, 255, 255});
+        }
+    }
+    // A running transform's axis, as a long line through the pivot in the axis colour.
+    if (ui.block_transform != BlockTransform::None && ui.block_transform_shown_axis >= 0) {
+        Vector3 along{};
+        (ui.block_transform_shown_axis == 0 ? along.x : ui.block_transform_shown_axis == 1 ? along.y : along.z) = 1000.0F;
+        const Color colors[] = {{235, 80, 90, 255}, {120, 210, 90, 255}, {80, 140, 240, 255}};
+        DrawLine3D(Vector3Subtract(ui.block_transform_pivot, along), Vector3Add(ui.block_transform_pivot, along),
+            colors[ui.block_transform_shown_axis]);
+    }
     // The selected surface in surface mode: filled when untextured, outlined when
     // textured so its texture stays visible.
     if (ui.block_vertex_mode) return;
     std::vector<SblBlockFace> faces;
-    if (ui.block_element == BlockElementKind::Patch && ui.block_element_index < block.authored_patches.size()) {
-        faces = sbl_patch_faces(block.authored_patches[ui.block_element_index]);
-    } else if (ui.block_element == BlockElementKind::Box && ui.block_element_index < block.lights.size()) {
-        faces = sbl_box_faces(block.lights[ui.block_element_index]);
+    for (const auto& [kind, index] : selected_elements(ui)) {
+        auto more = kind == BlockElementKind::Patch && index < block.authored_patches.size() ? sbl_patch_faces(block.authored_patches[index])
+            : kind == BlockElementKind::Box && index < block.lights.size() ? sbl_box_faces(block.lights[index]) : std::vector<SblBlockFace>{};
+        faces.insert(faces.end(), more.begin(), more.end());
     }
     for (const auto& face : faces) {
         if (face.vertices.size() < 4) continue;
@@ -1375,7 +1685,7 @@ void draw_block_editor_view(EditorProject& project, const EditorUi& ui) {
 
 // Drawn after the finished scene, so the handles stay visible through the block.
 void draw_block_editor_handles(EditorProject& project, const EditorUi& ui, const Camera3D& camera) {
-    if (project.blocks.empty() || ui.block_paint_faces) return;
+    if (project.blocks.empty() || ui.block_paint_faces || ui.block_erase_faces) return;
     auto& real = project.blocks[std::min(ui.selected_block, project.blocks.size() - 1U)].data;
     auto& block = ui.block_transform_preview ? const_cast<SblBlockMesh&>(*ui.block_transform_preview) : real;
     if (ui.block_vertex_mode) {
@@ -1472,9 +1782,10 @@ void pick_block_element(EditorProject& project, EditorUi& ui, Ray ray) {
     const auto& block = project.blocks[std::min(ui.selected_block, project.blocks.size() - 1U)].data;
     float nearest = FLT_MAX;
     BlockElementKind kind = BlockElementKind::None;
-    std::size_t index = 0;
+    std::size_t index = 0, face_index = 0;
     const auto test = [&](const std::vector<SblBlockFace>& faces, BlockElementKind element, std::size_t i) {
-        for (const auto& face : faces) {
+        for (std::size_t f = 0; f < faces.size(); ++f) {
+            const auto& face = faces[f];
             if (face.vertices.size() < 4) continue;
             std::array<Vector3, 4> q{};
             for (std::size_t k = 0; k < 4; ++k) q[k] = {face.vertices[k].x * kUnit, face.vertices[k].y * kUnit, face.vertices[k].z * kUnit};
@@ -1484,6 +1795,7 @@ void pick_block_element(EditorProject& project, EditorUi& ui, Ray ray) {
                         nearest = hit.distance;
                         kind = element;
                         index = i;
+                        face_index = f;
                     }
                 }
             }
@@ -1493,6 +1805,7 @@ void pick_block_element(EditorProject& project, EditorUi& ui, Ray ray) {
     for (std::size_t i = 0; i < block.lights.size(); ++i) test(sbl_box_faces(block.lights[i]), BlockElementKind::Box, i);
     ui.block_element = kind;
     ui.block_element_index = index;
+    ui.block_element_face = face_index;
 }
 
 } // namespace pafta::app_internal

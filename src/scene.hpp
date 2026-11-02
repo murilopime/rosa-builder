@@ -450,7 +450,8 @@ BuildingRenderBuffer build_native_building_render_buffer(
     const std::vector<NamedBlockMesh>& block_meshes,
     const std::vector<NamedBuildblockTemplate>& buildblock_templates,
     std::optional<std::uint32_t> floor = std::nullopt,
-    bool roofs = true);
+    bool roofs = true,
+    std::int32_t turns = 0);
 // The closest face of a building mesh along the ray (either side), from the faces'
 // cell and slot tags; nullopt when the ray misses every tagged face.
 std::optional<BuildingFacePick> pick_building_face(const BuildingRenderBuffer& buffer, Vec3 origin, Vec3 direction);
@@ -462,7 +463,8 @@ BuildingRenderBuffer build_city_building_full_render_buffer(
     const SbbBuilding& building,
     const std::vector<NamedBlockMesh>& block_meshes,
     const std::vector<NamedBuildblockTemplate>& buildblock_templates,
-    BuildingLod lod = BuildingLod::Both);
+    BuildingLod lod = BuildingLod::Both,
+    std::int32_t turns = 0);
 // Keeps one view's triangles (and only the vertices they use).
 BuildingRenderBuffer select_building_lod(BuildingRenderBuffer buffer, BuildingLod lod);
 BuildingRenderBuffer build_native_building_tool_preview_render_buffer(
@@ -540,6 +542,9 @@ void remove_unused_city_intersections(SbcMap& map);
 CityBuildingBasis native_city_building_rotation_basis(std::int32_t rotation);
 Vec3 native_city_rotate_local(Vec3 local, std::int32_t rotation);
 Vec3 native_city_building_render_origin(const SbcBuilding& placement, float unit_size = 4.0F);
+// True when turning a placement of this building can change a piece's textures
+// (native_turned_piece_slot), so its turned placements need their own mesh.
+bool native_turn_changes_piece_textures(const SbbBuilding& building);
 // For each placement, the indices of its cells that a later overlapping placement
 // overwrites.
 std::vector<std::vector<std::size_t>> overwritten_building_cells(

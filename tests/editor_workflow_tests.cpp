@@ -230,6 +230,43 @@ void test_block_face_paint(const std::filesystem::path& root) {
     require(project.blocks[0].data == painted, "painting without a surface changed the block");
 }
 
+void test_block_fill_face(const std::filesystem::path& root) {
+    EditorProject project; project.root = root;
+    EditorUi ui; ui.tab = EditorTab::Blocks; ui.block_vertex_mode = true;
+    std::string status;
+    create_new_block(project, ui, status);
+    add_block_box(project, ui);
+    auto& block = project.blocks[0].data;
+    block.lights[0].final_value = 63U & ~(1U << 5U);
+    block.lights[0].scalars[0] = 4U;
+    const auto pick = [&](std::initializer_list<std::size_t> corners) {
+        ui.block_selected_vertices.clear();
+        for (const auto corner : corners) ui.block_selected_vertices.push_back({BlockElementKind::Box, 0, corner});
+    };
+    pick({6, 4, 7, 5});
+    fill_block_face(project, ui);
+    require(block.lights[0].final_value == 63U && block.authored_patches.empty(), "box top corners did not turn the top back on");
+
+    pick({6, 4, 5});
+    fill_block_face(project, ui);
+    require(block.authored_patches.size() == 1U && (block.authored_patches[0].normal_flag_a & 0xffffU) == 4U,
+        "three points did not make a patch in the box's slot");
+    // Like box sides, the face's turn points into the box (down, from its top).
+    float turn_y = 0.0F;
+    for (const auto& face : sbl_patch_faces(block.authored_patches[0]))
+        for (std::size_t k = 0; k < face.vertices.size(); ++k) {
+            const auto& a = face.vertices[k];
+            const auto& b = face.vertices[(k + 1U) % face.vertices.size()];
+            turn_y += a.z * b.x - a.x * b.z;
+        }
+    require(turn_y < 0.0F, "the new patch turns away from the box, unlike its sides");
+
+    ui.block_selected_vertices = {{BlockElementKind::Box, 0, 0}, {BlockElementKind::Box, 0, 1}};
+    const auto before = block;
+    fill_block_face(project, ui);
+    require(block == before, "two points changed the block");
+}
+
 void test_block_switch(const std::filesystem::path& root) {
     EditorProject project; project.root = root;
     EditorUi ui; ui.tab = EditorTab::Blocks;
@@ -555,6 +592,7 @@ int main(int argc, char** argv) {
         test_archive_workspace(root / "archive");
         test_rename_history(root / "rename");
         test_block_face_paint(root / "paint");
+        test_block_fill_face(root / "fill");
         test_block_switch(root / "switch");
         test_prepared_road();
         test_fly_delta_time();

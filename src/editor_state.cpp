@@ -7,6 +7,7 @@
 #include <map>
 #include <set>
 #include <stdexcept>
+#include <tuple>
 #include <utility>
 
 namespace pafta {
@@ -20,6 +21,7 @@ std::optional<std::array<std::uint32_t, 3>> shift_sbb_grid_for_cell(
     for (const auto& cell : building.cells) {
         if (cell.x >= supported_sbb_grid_side - sx || cell.y >= supported_sbb_grid_side - sy ||
             cell.z >= supported_sbb_grid_side - sz) return std::nullopt;
+        if (cell.occupied && (cell.x + sx > max_filled_sbb_xz || cell.z + sz > max_filled_sbb_xz)) return std::nullopt;
     }
     if (building.anchor_x > std::numeric_limits<std::uint32_t>::max() - sx ||
         building.anchor_y > std::numeric_limits<std::uint32_t>::max() - sy ||
@@ -135,6 +137,123 @@ std::vector<std::size_t> brush_face_loop(const std::vector<BrushFace>& faces, st
     }
     std::ranges::sort(loop);
     return loop;
+}
+
+void clear_sbb_cell(SbbCell& cell) {
+    cell.words.fill(0);
+    cell.item_set_index = 0;
+    cell.payloads.clear();
+    cell.occupied = false;
+    cell.shorts.fill(0xffffU);
+}
+
+namespace {
+SbbCell* sbb_cell_at(SbbBuilding& building, std::uint32_t x, std::uint32_t y, std::uint32_t z) {
+    const auto found = std::ranges::find_if(building.cells, [&](const SbbCell& c) { return c.x == x && c.y == y && c.z == z; });
+    return found == building.cells.end() ? nullptr : &*found;
+}
+
+// The cell at x, y, z, made (empty) when the grid has none there yet.
+std::size_t sbb_cell_index_at(SbbBuilding& building, std::uint32_t x, std::uint32_t y, std::uint32_t z) {
+    if (auto* cell = sbb_cell_at(building, x, y, z)) return static_cast<std::size_t>(cell - building.cells.data());
+    SbbCell cell{};
+    cell.index = building.cells.size();
+    cell.x = x;
+    cell.y = y;
+    cell.z = z;
+    cell.shorts.fill(0xffffU);
+    building.cells.push_back(cell);
+    return building.cells.size() - 1U;
+}
+} // namespace
+
+std::optional<std::vector<std::size_t>> move_sbb_cells(
+    SbbBuilding& building, const std::vector<std::size_t>& cells, std::array<std::int32_t, 3> delta) {
+    constexpr auto side = static_cast<std::int64_t>(supported_sbb_grid_side);
+    std::array<std::int64_t, 3> low{0, 0, 0};
+    std::vector<std::array<std::int64_t, 3>> targets;
+    for (const auto index : cells) {
+        if (index >= building.cells.size() || !building.cells[index].occupied) return std::nullopt;
+        const auto& c = building.cells[index];
+        const std::array<std::int64_t, 3> t{std::int64_t{c.x} + delta[0], std::int64_t{c.y} + delta[1], std::int64_t{c.z} + delta[2]};
+        if (t[0] > max_filled_sbb_xz || t[1] >= side || t[2] > max_filled_sbb_xz) return std::nullopt;
+        for (std::size_t a = 0; a < 3; ++a) low[a] = std::min(low[a], t[a]);
+        targets.push_back(t);
+    }
+    // Every target must be empty or one of the moving cells.
+    for (const auto& t : targets) {
+        if (t[0] < 0 || t[1] < 0 || t[2] < 0) continue;  // past the grid's edge: nothing there yet
+        const auto* there = sbb_cell_at(building, static_cast<std::uint32_t>(t[0]), static_cast<std::uint32_t>(t[1]), static_cast<std::uint32_t>(t[2]));
+        if (there != nullptr && there->occupied &&
+            std::ranges::find(cells, static_cast<std::size_t>(there - building.cells.data())) == cells.end()) return std::nullopt;
+    }
+    if (low != std::array<std::int64_t, 3>{0, 0, 0}) {
+        // Grow the grid once for the lowest target; it moves every cell, so the targets too.
+        auto copy = building;
+        if (!shift_sbb_grid_for_cell(copy, low[0], low[1], low[2])) return std::nullopt;
+        for (auto& t : targets) {
+            t[0] -= low[0];
+            t[1] -= low[1];
+            t[2] -= low[2];
+            if (t[0] > max_filled_sbb_xz || t[1] >= side || t[2] > max_filled_sbb_xz) return std::nullopt;
+        }
+        building = std::move(copy);
+    }
+    std::vector<SbbCell> contents;
+    for (const auto index : cells) contents.push_back(building.cells[index]);
+    for (const auto index : cells) clear_sbb_cell(building.cells[index]);
+    std::vector<std::size_t> moved;
+    for (std::size_t i = 0; i < cells.size(); ++i) {
+        const auto at = sbb_cell_index_at(building, static_cast<std::uint32_t>(targets[i][0]),
+            static_cast<std::uint32_t>(targets[i][1]), static_cast<std::uint32_t>(targets[i][2]));
+        auto& target = building.cells[at];
+        const auto keep = std::tuple{target.index, target.x, target.y, target.z};
+        target = contents[i];
+        std::tie(target.index, target.x, target.y, target.z) = keep;
+        moved.push_back(at);
+    }
+    return moved;
+}
+
+bool pull_sbb_edge_inward(SbbBuilding& building) {
+    std::vector<std::size_t> filled;
+    std::array<std::int32_t, 3> delta{};
+    for (std::size_t i = 0; i < building.cells.size(); ++i) {
+        const auto& cell = building.cells[i];
+        if (!cell.occupied) continue;
+        filled.push_back(i);
+        if (cell.x > max_filled_sbb_xz) delta[0] = -1;
+        if (cell.z > max_filled_sbb_xz) delta[2] = -1;
+    }
+    if (delta == std::array<std::int32_t, 3>{}) return true;
+    if ((delta[0] != 0 && building.anchor_x == 0) || (delta[2] != 0 && building.anchor_z == 0)) return false;
+    // Both axes in one move: a cell can sit in both last rows. With a first row filled
+    // the move would grow the grid, which pushes the edge cells off it, so it refuses.
+    if (!move_sbb_cells(building, filled, delta)) return false;
+    building.anchor_x -= delta[0] != 0 ? 1U : 0U;
+    building.anchor_z -= delta[2] != 0 ? 1U : 0U;
+    return true;
+}
+
+bool duplicate_sbb_level(SbbBuilding& building, std::uint32_t level) {
+    for (const auto& cell : building.cells) {
+        if (cell.y >= level && cell.y + 1U >= supported_sbb_grid_side) return false;
+    }
+    for (auto& cell : building.cells) {
+        if (cell.y > level) ++cell.y;
+    }
+    if (building.anchor_y > level) ++building.anchor_y;
+    std::vector<SbbCell> copies;
+    for (const auto& cell : building.cells) {
+        if (cell.y == level && cell.occupied) copies.push_back(cell);
+    }
+    for (const auto& copy : copies) {
+        auto& target = building.cells[sbb_cell_index_at(building, copy.x, level + 1U, copy.z)];
+        const auto keep = std::tuple{target.index, target.x, target.y, target.z};
+        target = copy;
+        std::tie(target.index, target.x, target.y, target.z) = keep;
+    }
+    return true;
 }
 
 } // namespace pafta

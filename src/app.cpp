@@ -1001,10 +1001,14 @@ void draw_city_building_models_full_detail(EditorProject& project, const Camera3
         const bool near = g_render_settings.interiors_selected_only
             ? std::ranges::find(g_render_settings.interior_placements, placement_index) != g_render_settings.interior_placements.end()
             : placement_distance < kNearLodDistance;
-        if (g_render_settings.near_lod && near) {
-            if (const auto* near = building_near_mesh(project, asset_index, near_builds_left)) {
+        // A turn that changes piece textures needs its own mesh, and only the near mesh
+        // has the inside pieces, so those placements use it at any distance.
+        // ponytail: no reflective shell for them far away; add turned far meshes if that shows.
+        const auto turns = placement_texture_turns(project, asset_index, placement);
+        if ((g_render_settings.near_lod && near) || turns != 0) {
+            if (const auto* near = building_near_mesh(project, asset_index, near_builds_left, turns)) {
                 near_by_asset[near].push_back(city_placement_matrix(placement));
-                near_lod_placements().push_back({asset_index, city_placement_matrix(placement)});
+                near_lod_placements().push_back({building_near_key(asset_index, turns), city_placement_matrix(placement)});
                 continue;
             }
         }
@@ -1187,6 +1191,10 @@ std::optional<std::size_t> fill_building_cell(EditorProject& project, EditorUi& 
         return std::nullopt;
     }
     const auto [x, y, z] = *coordinate;
+    if (x > max_filled_sbb_xz || z > max_filled_sbb_xz) {
+        status = "the last row of the 64-cell grid stays empty: the game drops it when the building is turned";
+        return std::nullopt;
+    }
     auto* target = building_cell_at(building, x, y, z);
     if (target == nullptr) {
         SbbCell cell{};
@@ -1283,9 +1291,127 @@ void stamp_building_cells(EditorProject& project, EditorUi& ui, const std::vecto
     if (cells.size() > 1U && placed > 0U) status = "placed " + std::to_string(placed) + " blocks";
 }
 
+std::optional<GridCell> building_erase_target(const EditorProject& project, const EditorUi& ui,
+    Vec3 ro, Vec3 rd, std::optional<std::int32_t> level) {
+    const auto& building = project.buildings[std::min(ui.selected_building, project.buildings.size() - 1U)].data;
+    if (level) {
+        const auto hit = ray_horizontal_plane_hit(ro, rd, static_cast<float>(*level) * 4.0F);
+        if (!hit) return std::nullopt;
+        return GridCell{static_cast<std::int32_t>(std::floor(hit->x / 4.0F)), *level, static_cast<std::int32_t>(std::floor(hit->z / 4.0F))};
+    }
+    const auto pick = pick_building_face(project.building_floor_preview_render_buffer, ro, rd);
+    if (!pick || pick->cell_index >= building.cells.size()) return std::nullopt;
+    const auto& cell = building.cells[pick->cell_index];
+    return GridCell{static_cast<std::int32_t>(cell.x) - static_cast<std::int32_t>(building.anchor_x),
+        static_cast<std::int32_t>(cell.y) - static_cast<std::int32_t>(building.anchor_y),
+        static_cast<std::int32_t>(cell.z) - static_cast<std::int32_t>(building.anchor_z)};
+}
+
+void erase_building_cells(EditorProject& project, EditorUi& ui, const std::vector<GridCell>& cells, std::string& status) {
+    auto& building = project.buildings[ui.selected_building].data;
+    std::size_t erased = 0;
+    for (const auto& at : cells) {
+        const auto x = std::int64_t{at[0]} + building.anchor_x, y = std::int64_t{at[1]} + building.anchor_y,
+                   z = std::int64_t{at[2]} + building.anchor_z;
+        if (x < 0 || y < 0 || z < 0) continue;
+        auto* cell = building_cell_at(building, static_cast<std::uint32_t>(x), static_cast<std::uint32_t>(y), static_cast<std::uint32_t>(z));
+        if (cell == nullptr || !cell->occupied) continue;
+        clear_sbb_cell(*cell);
+        ++erased;
+    }
+    if (erased == 0U) return;
+    ui.building_selection.clear();
+    mark_building_changed(project, ui);
+    status = "erased " + std::to_string(erased) + (erased == 1U ? " block" : " blocks");
+}
+
+std::vector<std::size_t> selected_building_cells(const EditorProject& project, const EditorUi& ui) {
+    const auto& building = project.buildings[std::min(ui.selected_building, project.buildings.size() - 1U)].data;
+    const auto occupied = occupied_cell_indices(building);
+    std::vector<std::size_t> cells;
+    if (!occupied.empty()) cells.push_back(occupied[std::min(ui.selected_building_cell, occupied.size() - 1U)]);
+    for (const auto index : ui.building_selection) {
+        if (index < building.cells.size() && building.cells[index].occupied && std::ranges::find(cells, index) == cells.end()) {
+            cells.push_back(index);
+        }
+    }
+    return cells;
+}
+
+void move_selected_building_cells(EditorProject& project, EditorUi& ui, std::array<std::int32_t, 3> delta, std::string& status) {
+    auto& building = project.buildings[ui.selected_building].data;
+    const auto cells = selected_building_cells(project, ui);
+    if (cells.empty()) return;
+    const auto moved = move_sbb_cells(building, cells, delta);
+    if (!moved) {
+        status = "can't move there: a block is in the way or it leaves the 64-cell grid";
+        return;
+    }
+    // The first moved cell stays the selected one; the rest stay selected around it.
+    const auto occupied = occupied_cell_indices(building);
+    if (const auto found = std::ranges::find(occupied, moved->front()); found != occupied.end()) {
+        ui.selected_building_cell = static_cast<std::size_t>(found - occupied.begin());
+    }
+    ui.building_selection.assign(moved->begin() + 1, moved->end());
+    mark_building_changed(project, ui);
+}
+
+void duplicate_building_floor(EditorProject& project, EditorUi& ui, std::uint32_t level, std::string& status) {
+    auto& building = project.buildings[ui.selected_building].data;
+    if (!duplicate_sbb_level(building, level)) {
+        status = "can't duplicate: the building would be taller than the 64-cell grid";
+        return;
+    }
+    ui.building_selection.clear();
+    mark_building_changed(project, ui);
+    status = "duplicated floor " + std::to_string(level);
+}
+
+void fix_building_edge(EditorProject& project, EditorUi& ui, std::string& status) {
+    auto& building = project.buildings[ui.selected_building].data;
+    if (pull_sbb_edge_inward(building)) {
+        ui.building_selection.clear();
+        mark_building_changed(project, ui);
+        status = "moved the building one row inward; it stays in place in the city";
+        return;
+    }
+    // No room to shift: select the edge blocks so they can be moved or deleted.
+    const auto occupied = occupied_cell_indices(building);
+    std::vector<std::size_t> edge;
+    for (std::size_t i = 0; i < occupied.size(); ++i) {
+        const auto& cell = building.cells[occupied[i]];
+        if (cell.x > max_filled_sbb_xz || cell.z > max_filled_sbb_xz) edge.push_back(i);
+    }
+    if (edge.empty()) return;
+    ui.selected_building_cell = edge.front();
+    ui.building_selection.clear();
+    for (std::size_t i = 1; i < edge.size(); ++i) ui.building_selection.push_back(occupied[edge[i]]);
+    ui.building_tool = BuildingTool::Select;
+    status = "no room to shift the building: selected its " + std::to_string(edge.size()) +
+        " block(s) in the last row; move them inward or delete them";
+}
+
+std::string building_cell_label(const SbbBuilding& building, const SbbCell& cell) {
+    const auto piece = [&](std::uint32_t word) -> std::string {
+        if ((word >> 29U) != 4U) return {};
+        const auto index = word & 0x3ffU;
+        return index < building.piece_names.size() ? building.piece_names[index] : "piece " + std::to_string(index);
+    };
+    if (cell.interior_block() == 0xffffU) {
+        return "Buildblock " + (cell.cell_type() < building.block_names.size() ? building.block_names[cell.cell_type()]
+                                                                                : std::to_string(cell.cell_type()));
+    }
+    const auto outside = piece(cell.exterior_block()), inside = piece(cell.interior_block());
+    if (outside.empty() && inside.empty()) return "Solid block";
+    if (inside.empty()) return "Piece " + outside;
+    if (outside.empty()) return "Piece (inside) " + inside;
+    return "Piece " + outside + " / " + inside;
+}
+
 BrushMode* active_brush(EditorUi& ui) {
     if (ui.tab == EditorTab::Buildings && ui.building_tool == BuildingTool::PlaceBlock) return &ui.place_brush;
     if (ui.tab == EditorTab::Buildings && ui.building_tool == BuildingTool::PaintTexture) return &ui.paint_brush;
+    if (ui.tab == EditorTab::Buildings && ui.building_tool == BuildingTool::Erase) return &ui.erase_brush;
     if (ui.tab == EditorTab::City && ui.city_tool == CityTool::Piece) return &ui.piece_brush;
     return nullptr;
 }
@@ -2285,12 +2411,16 @@ void recalculate_building_size(SbbBuilding& building) {
     // cell index (the grid runs from 0 to size, both included) and Y holds the number
     // of floors. So burger's 12x12x2 grid has 13*13*2 = 338 cells. Measure every grid
     // cell, not just the filled ones, so empty columns and upper floors keep the size.
+    // Filled cells also keep the last X and Z row empty, as in every shipped building:
+    // the game drops that row when it turns a building (native_rotation_drops_cell).
+    // max_filled_sbb_xz keeps edits off index 63, so the padding fits.
     building.size_x = building.size_y = 0;
     building.size_z = 1;
     for (std::size_t i = 0; i < building.cells.size(); ++i) {
         auto& cell = building.cells[i]; cell.index = i;
-        building.size_x = std::max(building.size_x, cell.x);
-        building.size_y = std::max(building.size_y, cell.z);
+        const std::uint32_t pad = cell.exterior_block() != 0U || cell.interior_block() != 0U ? 1U : 0U;
+        building.size_x = std::max(building.size_x, std::min(cell.x + pad, supported_sbb_grid_side - 1U));
+        building.size_y = std::max(building.size_y, std::min(cell.z + pad, supported_sbb_grid_side - 1U));
         building.size_z = std::max(building.size_z, cell.y + 1);
     }
     building.extent_x = std::max(1U, building.size_x - std::min(building.size_x, building.anchor_x));
@@ -3629,6 +3759,23 @@ void draw_coordinate_readout(EditorProject& project, const EditorUi& ui, const C
                 static_cast<int>(cell.y) - static_cast<int>(building.anchor_y),
                 static_cast<int>(cell.z) - static_cast<int>(building.anchor_z));
             lines.push_back({text, IM_COL32(150, 160, 175, 255)});
+            if (cell.occupied) lines.push_back({building_cell_label(building, cell), IM_COL32(230, 235, 242, 255)});
+        }
+    }
+    if (ui.tab == EditorTab::Buildings && !project.buildings.empty()) {
+        // The selection: its block by name, or how many blocks.
+        const auto& building = project.buildings[std::min(ui.selected_building, project.buildings.size() - 1U)].data;
+        if (const auto selection = selected_building_cells(project, ui); !selection.empty()) {
+            const auto& cell = building.cells[selection.front()];
+            lines.push_back({"Selected", IM_COL32(255, 196, 92, 255)});
+            if (selection.size() > 1U) {
+                std::snprintf(text, sizeof(text), "%zu blocks", selection.size());
+                lines.push_back({text, IM_COL32(230, 235, 242, 255)});
+            } else {
+                lines.push_back({building_cell_label(building, cell), IM_COL32(230, 235, 242, 255)});
+                std::snprintf(text, sizeof(text), "cell %u, %u, %u  floor %u", cell.x, cell.y, cell.z, cell.y);
+                lines.push_back({text, IM_COL32(150, 160, 175, 255)});
+            }
         }
     }
     auto* draw = ImGui::GetWindowDrawList();
@@ -3645,6 +3792,27 @@ void draw_coordinate_readout(EditorProject& project, const EditorUi& ui, const C
     for (std::size_t i = 0; i < lines.size(); ++i) {
         draw->AddText({origin.x + padding.x, origin.y + padding.y + line_height * static_cast<float>(i)}, lines[i].color, lines[i].text.c_str());
     }
+}
+
+// A running G/S/R transform, as Blender shows it: a dashed line from the pivot to the
+// cursor (Scale and Rotate measure from the pivot) and the values in a header bar.
+void draw_block_transform_overlay(const EditorUi& ui, ImVec2 image_min, ImVec2 image_max, Vector2 mouse) {
+    auto* draw = ImGui::GetWindowDrawList();
+    if (ui.block_transform == BlockTransform::Scale || ui.block_transform == BlockTransform::Rotate) {
+        const ImVec2 a{image_min.x + ui.block_transform_pivot_screen.x, image_min.y + ui.block_transform_pivot_screen.y};
+        const ImVec2 b{image_min.x + mouse.x, image_min.y + mouse.y};
+        const float length = std::hypot(b.x - a.x, b.y - a.y);
+        for (float t = 0.0F; t < length; t += 12.0F) {
+            const float u = t / length, v = std::min(t + 6.0F, length) / length;
+            draw->AddLine({a.x + (b.x - a.x) * u, a.y + (b.y - a.y) * u}, {a.x + (b.x - a.x) * v, a.y + (b.y - a.y) * v}, IM_COL32(20, 20, 24, 230), 2.0F);
+        }
+        draw->AddCircleFilled(a, 3.0F, IM_COL32(255, 255, 255, 230));
+    }
+    if (ui.block_transform_readout.empty()) return;
+    const auto size = ImGui::CalcTextSize(ui.block_transform_readout.c_str());
+    const ImVec2 at{(image_min.x + image_max.x - size.x) * 0.5F, image_max.y - size.y - 52.0F};
+    draw->AddRectFilled({at.x - 10.0F, at.y - 5.0F}, {at.x + size.x + 10.0F, at.y + size.y + 5.0F}, IM_COL32(16, 19, 24, 220), 6.0F);
+    draw->AddText(at, IM_COL32(240, 240, 245, 255), ui.block_transform_readout.c_str());
 }
 
 // A placement cursor raised by the tool's height offset.
@@ -3726,6 +3894,64 @@ void update_anchor_gizmo(EditorProject& project, EditorUi& ui, const Camera3D& c
         if (next != value) { value = next; mark_building_changed(project, ui); }
     }
     if (IsMouseButtonReleased(MOUSE_BUTTON_LEFT)) ui.anchor_axis = GizmoAxis::None;
+}
+
+// The Move tool's gizmo sits at the middle of the selected blocks.
+std::optional<GizmoLayout> building_move_gizmo_layout(const EditorProject& project, const EditorUi& ui, const Camera3D& camera, Vector2 size) {
+    const auto& building = project.buildings[ui.selected_building].data;
+    const auto cells = selected_building_cells(project, ui);
+    if (cells.empty()) return std::nullopt;
+    Vector3 sum{};
+    for (const auto index : cells) {
+        const auto& cell = building.cells[index];
+        sum = Vector3Add(sum, {(static_cast<float>(cell.x) - static_cast<float>(building.anchor_x) + 0.5F) * 4.0F,
+            (static_cast<float>(cell.y) - static_cast<float>(building.anchor_y) + 0.5F) * 4.0F,
+            (static_cast<float>(cell.z) - static_cast<float>(building.anchor_z) + 0.5F) * 4.0F});
+    }
+    return gizmo_layout_at(Vector3Scale(sum, 1.0F / static_cast<float>(cells.size())), 0.0F, camera, size);
+}
+
+// Starts a Move gizmo drag when the press lands on an arrow. Returns whether it did.
+bool begin_building_move_drag(const EditorProject& project, EditorUi& ui, const Camera3D& camera, Vector2 mouse, Vector2 size) {
+    const auto layout = building_move_gizmo_layout(project, ui, camera, size);
+    if (!layout) return false;
+    const auto axis = pick_gizmo(*layout, camera, mouse, size, false);
+    if (axis != GizmoAxis::MoveX && axis != GizmoAxis::MoveY && axis != GizmoAxis::MoveZ) return false;
+    ui.building_move_axis = axis;
+    ui.building_move_origin = layout->origin;
+    ui.building_move_mouse = mouse;
+    ui.building_move_applied = {};
+    return true;
+}
+
+// Moves the selection a whole cell at a time as the held arrow is dragged, measured
+// from where the drag started (like the anchor gizmo). Esc puts it back.
+void update_building_move_drag(EditorProject& project, EditorUi& ui, const Camera3D& camera, Vector2 mouse, Vector2 size, std::string& status) {
+    if (ui.building_move_axis == GizmoAxis::None) return;
+    const auto index = ui.building_move_axis == GizmoAxis::MoveX ? 0U : ui.building_move_axis == GizmoAxis::MoveY ? 1U : 2U;
+    std::array<std::int32_t, 3> target{};
+    if (IsKeyPressed(KEY_ESCAPE)) {
+        ui.building_move_axis = GizmoAxis::None;
+    } else {
+        const auto layout = gizmo_layout_at(ui.building_move_origin, 0.0F, camera, size);
+        const auto tip = index == 0U ? layout.tip_x : index == 1U ? layout.tip_y : layout.tip_z;
+        const auto axis = Vector2Subtract(GetWorldToScreenEx(tip, camera, static_cast<int>(size.x), static_cast<int>(size.y)),
+            GetWorldToScreenEx(layout.origin, camera, static_cast<int>(size.x), static_cast<int>(size.y)));
+        const auto length2 = Vector2LengthSqr(axis);
+        if (length2 > 1) {
+            target[index] = static_cast<std::int32_t>(std::lround(Vector2DotProduct(Vector2Subtract(mouse, ui.building_move_mouse), axis) /
+                length2 * layout.arm_length / 4.0F));
+        }
+    }
+    const std::array<std::int32_t, 3> step{target[0] - ui.building_move_applied[0], target[1] - ui.building_move_applied[1],
+        target[2] - ui.building_move_applied[2]};
+    if (step != std::array<std::int32_t, 3>{}) {
+        std::string refused;
+        move_selected_building_cells(project, ui, step, refused);
+        if (refused.empty()) ui.building_move_applied = target;
+        else status = refused;
+    }
+    if (IsMouseButtonReleased(MOUSE_BUTTON_LEFT)) ui.building_move_axis = GizmoAxis::None;
 }
 
 // Road tile tops, tilted like the drawn road (draw_city_road_mask). Junction tiles
@@ -4208,9 +4434,10 @@ void handle_editor_hotkeys(
         }
     }
     if (ui.tab == EditorTab::Blocks) {
-        if (action_pressed(ui, EditorAction::ToolSelect)) ui.block_paint_faces = false;
+        if (action_pressed(ui, EditorAction::ToolSelect)) ui.block_paint_faces = ui.block_erase_faces = false;
         if (action_pressed(ui, EditorAction::ToolBuilding)) {
             ui.block_paint_faces = true;
+            ui.block_erase_faces = false;
             ui.block_vertex_mode = false;
         }
     }
@@ -4355,21 +4582,38 @@ void handle_editor_hotkeys(
         }
     } else if (ui.tab == EditorTab::Buildings && !project.buildings.empty()) {
         ui.selected_building = std::min(ui.selected_building, project.buildings.size() - 1U);
+        // Add Block: R turns the piece about to be placed, Shift+R the other way.
+        if (ui.building_tool == BuildingTool::PlaceBlock && action_pressed(ui, EditorAction::RotateSelection)) {
+            ui.block_config.rotation = (ui.block_config.rotation + (shift ? 3U : 1U)) & 3U;
+        }
         const auto occupied = occupied_cell_indices(project.buildings[ui.selected_building].data);
         if (!occupied.empty() && action_pressed(ui, EditorAction::DeleteSelection)) {
+            // Every selected block: Item Set clears their sets, the other tools delete them.
             auto& building = project.buildings[ui.selected_building].data;
-            const auto index = occupied[std::min(ui.selected_building_cell, occupied.size() - 1)];
-            auto& cell = building.cells[index];
-            if (ui.building_tool == BuildingTool::ItemSet) {
-                if (cell.item_set_index != 0U) {
+            bool changed = false;
+            for (const auto index : selected_building_cells(project, ui)) {
+                auto& cell = building.cells[index];
+                if (ui.building_tool != BuildingTool::ItemSet) {
+                    clear_sbb_cell(cell);
+                    changed = true;
+                } else if (cell.item_set_index != 0U) {
                     cell.item_set_index = 0U;
-                    mark_building_changed(project, ui);
+                    changed = true;
                 }
-            } else {
-                cell.words.fill(0); cell.item_set_index = 0; cell.payloads.clear(); cell.occupied = false;
-                cell.shorts.fill(0xffffU);
-                mark_building_changed(project, ui);
             }
+            if (ui.building_tool != BuildingTool::ItemSet) ui.building_selection.clear();
+            if (changed) mark_building_changed(project, ui);
+        }
+        // The arrow keys and PgUp/PgDn move the selected blocks one cell.
+        if (!occupied.empty() && (ui.building_tool == BuildingTool::Select || ui.building_tool == BuildingTool::Move)) {
+            std::array<std::int32_t, 3> step{};
+            if (action_pressed(ui, EditorAction::NudgeLeft)) --step[0];
+            if (action_pressed(ui, EditorAction::NudgeRight)) ++step[0];
+            if (action_pressed(ui, EditorAction::NudgeForward)) --step[2];
+            if (action_pressed(ui, EditorAction::NudgeBack)) ++step[2];
+            if (action_pressed(ui, EditorAction::NudgeUp)) ++step[1];
+            if (action_pressed(ui, EditorAction::NudgeDown)) --step[1];
+            if (step != std::array<std::int32_t, 3>{}) move_selected_building_cells(project, ui, step, status);
         }
         if (!occupied.empty() && action_pressed(ui, EditorAction::NextCell)) {
             if (shift) {
@@ -4381,8 +4625,8 @@ void handle_editor_hotkeys(
     } else if (ui.tab == EditorTab::Blocks && !project.blocks.empty()) {
         if (action_pressed(ui, EditorAction::SelectAll)) block_select_all(project, ui, true);
         if (action_pressed(ui, EditorAction::DeselectAll)) block_select_all(project, ui, false);
-        // The selected points, patch, or box: the arrows move them 1/8 of a cell (Shift: a whole cell).
-        const float step = shift ? 1.0F : 0.125F;
+        // The selected points, patches, or boxes: the arrows move them one snap step (Shift: a whole cell).
+        const float step = shift ? 1.0F : ui.block_snap;
         Vec3f delta{};
         if (action_pressed(ui, EditorAction::NudgeLeft)) delta.x -= step;
         if (action_pressed(ui, EditorAction::NudgeRight)) delta.x += step;
@@ -4538,16 +4782,21 @@ void draw_viewport_context_menu(EditorProject& project, EditorUi& ui, Camera3D& 
                     }
                 }
             }
-            if (ImGui::MenuItem(ICON_FA_TRASH " Delete block", shortcut(EditorAction::DeleteSelection).c_str())) {
-                cell.words.fill(0); cell.item_set_index = 0; cell.payloads.clear(); cell.occupied = false;
-                cell.shorts.fill(0xffffU);
+            const auto level = cell.y;
+            const auto selection = selected_building_cells(project, ui);
+            if (ImGui::MenuItem(selection.size() > 1U ? ICON_FA_TRASH " Delete blocks" : ICON_FA_TRASH " Delete block",
+                    shortcut(EditorAction::DeleteSelection).c_str())) {
+                for (const auto index : selection) clear_sbb_cell(building.cells[index]);
+                ui.building_selection.clear();
                 mark_building_changed(project, ui);
             }
+            if (ImGui::MenuItem(ICON_FA_CLONE " Duplicate this floor")) duplicate_building_floor(project, ui, level, status);
             ImGui::Separator();
         }
         if (ImGui::BeginMenu(ICON_FA_TOOLBOX " Tool")) {
-            constexpr std::pair<BuildingTool, const char*> tools[] = {{BuildingTool::Select, "Select block"}, {BuildingTool::PlaceBlock, "Add block"},
-                {BuildingTool::PaintTexture, "Paint faces"}, {BuildingTool::Anchor, "Move anchor"}, {BuildingTool::ItemSet, "Place item set"}};
+            constexpr std::pair<BuildingTool, const char*> tools[] = {{BuildingTool::Select, "Select block"}, {BuildingTool::Move, "Move blocks"}, {BuildingTool::PlaceBlock, "Add block"},
+                {BuildingTool::Erase, "Erase blocks"}, {BuildingTool::PaintTexture, "Paint faces"}, {BuildingTool::Anchor, "Move anchor"},
+                {BuildingTool::ItemSet, "Place item set"}};
             for (const auto& [tool, name] : tools) {
                 if (ImGui::MenuItem(name, nullptr, ui.building_tool == tool)) ui.building_tool = tool;
             }
@@ -4784,12 +5033,34 @@ extern const std::size_t pafta_editor_logo_size;
 
 namespace pafta {
 
+namespace {
+// The building view draws the building at the origin, away from the city's
+// terrain, so its reflections and ambient light would see no ground. Capture them
+// where the building stands in the city instead (its first placement).
+// ponytail: ignores the placement's rotation, the sky is near symmetric.
+Vector3 environment_capture_position(EditorProject* project, const app_internal::EditorUi& ui, const Camera3D& camera) {
+    using namespace app_internal;
+    if (project == nullptr || ui.tab != EditorTab::Buildings || !project->city) return camera.position;
+    const auto& assets = resolve_placement_asset_indices(*project);
+    for (std::size_t i = 0; i < assets.size(); ++i) {
+        if (assets[i] == ui.selected_building) return Vector3Transform(camera.position, city_placement_matrix(project->city->data.buildings[i]));
+    }
+    return camera.position;
+}
+} // namespace
+
 int run_editor_app() {
     PAFTA_PROFILE_FUNCTION();
     using namespace app_internal;
     // No window MSAA. 3D is drawn into offscreen targets and ImGui smooths its own
     // shapes, so multisampling the window only cost memory.
+#ifdef __APPLE__
+    // raylib 6 only asks macOS for a Retina framebuffer with FLAG_WINDOW_HIGHDPI (5.5 got
+    // one by default). Other platforms keep 5.5's unscaled window.
+    SetConfigFlags(FLAG_WINDOW_RESIZABLE | FLAG_WINDOW_HIGHDPI);
+#else
     SetConfigFlags(FLAG_WINDOW_RESIZABLE);
+#endif
     InitWindow(1440, 900, "Pafta v" PAFTA_VERSION);
     Image logo_image = LoadImageFromMemory(".png", pafta_editor_logo, static_cast<int>(pafta_editor_logo_size));
     SetWindowIcon(logo_image);
@@ -5112,7 +5383,11 @@ int run_editor_app() {
         // right press was, so the context menu opens there and the mouse doesn't jump.
         static Vector2 right_click_screen{};
         bool viewport_menu_requested = false;
+        // raylib 6 no longer resets the previous mouse position when DisableCursor
+        // recentres the cursor, so the lock frame's delta is a fake jump: skip it.
+        bool cursor_just_locked = false;
         if (is_viewport_hovered && IsMouseButtonPressed(MOUSE_BUTTON_RIGHT) && ui.block_transform == BlockTransform::None) {
+            cursor_just_locked = true;
             right_click_at = viewport_mouse_pos;
             right_click_time = GetTime();
             right_click_moved = 0.0F;
@@ -5120,7 +5395,7 @@ int run_editor_app() {
             set_camera_perspective(camera);
             DisableCursor();
         }
-        if (IsCursorHidden()) {
+        if (IsCursorHidden() && !cursor_just_locked) {
             right_click_moved += Vector2Length(GetMouseDelta());
             const auto fly = read_fly_input(ui);
             if (fly.forward || fly.back || fly.left || fly.right || fly.up || fly.down) right_click_moved += 100.0F;
@@ -5132,7 +5407,8 @@ int run_editor_app() {
             viewport_mouse_pos = get_viewport_mouse_position(viewport_origin, last_viewport_size);
             viewport_menu_requested = right_click_moved < 6.0F && GetTime() - right_click_time < 0.4;
         }
-        if (IsCursorHidden()) {
+        if (cursor_just_locked) {
+        } else if (IsCursorHidden()) {
             ui.view_snap_active = false;
             // Flying by hand cancels any focus glide so the two never fight. While flying,
             // the wheel sets the flying speed; otherwise it zooms.
@@ -5152,6 +5428,15 @@ int run_editor_app() {
         update_focus_animation(ui, camera);
         ui.view_camera_position = camera.position;
         ui.view_camera_target = camera.target;
+        // Visual testing: PAFTA_SCREENSHOT_LATE_BUILDING=<name> opens the City first and
+        // that building's view halfway through, so City-built state (terrain) exists.
+        if (const char* name = std::getenv("PAFTA_SCREENSHOT_LATE_BUILDING");
+            name && screenshot_path && project && screenshot_ready_frames == screenshot_frame_target / 2) {
+            if (const auto* asset = find_building_asset(*project, name)) {
+                ui.selected_building = static_cast<std::size_t>(asset - project->buildings.data());
+                ui.tab = EditorTab::Buildings;
+            }
+        }
         // Visual testing: PAFTA_CAMERA="px,py,pz,tx,ty,tz" fixes the camera in place.
         if (const char* pose = std::getenv("PAFTA_CAMERA"); pose && (screenshot_path || bench_frames > 0)) {
             float v[6]{};
@@ -5264,7 +5549,7 @@ int run_editor_app() {
             set_game_world_time(ui.world_time_hours);
             update_environment_cubemap(project && project->terrain_gpu_valid ? &project->terrain_gpu_model.mesh : nullptr,
                 project && project->terrain_gpu_valid ? project->terrain_gpu_fingerprint : 0U,
-                camera.position, g_render_settings.live_reflections);
+                environment_capture_position(project ? &*project : nullptr, ui, camera), g_render_settings.live_reflections);
             begin_game_texture_mode(viewport_texture);
             ClearBackground(BLACK);
             clear_game_render_packed_depth();
@@ -5555,6 +5840,7 @@ int run_editor_app() {
                                 selected,
                                 static_cast<std::uint32_t>(std::max(0, ui.building_view_floor)));
                             draw_building_item_set_guides(*project, project->buildings[ui.selected_building].data, preview_floor);
+                            if (ui.render_shadows) draw_building_view_shadow_volume(*project, ui.selected_building, preview_model);
                             if (ui.building_tool == BuildingTool::PaintTexture && ui.paint_side_code &&
                                 ui.building_hover_cell.has_value() && ui.building_hover_side.has_value()) {
                                 draw_building_side_highlight(project->buildings[ui.selected_building].data, *ui.building_hover_cell, *ui.building_hover_side);
@@ -5562,6 +5848,25 @@ int run_editor_app() {
                                 ui.building_hover_cell.has_value() && ui.building_hover_face.has_value()) {
                                 draw_building_face_highlight(project->building_floor_preview_render_buffer,
                                     *ui.building_hover_cell, *ui.building_hover_face);
+                            }
+                            // Erase's outline: the cells the next click (or the box) empties.
+                            if (ui.building_tool == BuildingTool::Erase && is_viewport_hovered && !IsCursorHidden()) {
+                                const auto ray = get_viewport_mouse_ray(camera, viewport_mouse_pos, last_viewport_size);
+                                const Vec3 ro{ray.position.x, ray.position.y, ray.position.z};
+                                const Vec3 rd{ray.direction.x, ray.direction.y, ray.direction.z};
+                                constexpr Color erase_color{235, 80, 70, 255};
+                                if (ui.brush_box_start) {
+                                    const auto start = grid_cell(*ui.brush_box_start);
+                                    if (const auto end = building_erase_target(*project, ui, ro, rd, start[1])) {
+                                        draw_brush_cells(brush_box_cells(start, *end), 4.0F, erase_color, true);
+                                    }
+                                } else {
+                                    auto level = building_locked_level(*project, ui);
+                                    if (!level && ui.drag_stamp_cell) level = ui.drag_stamp_cell->y;
+                                    if (const auto target = building_erase_target(*project, ui, ro, rd, level)) {
+                                        draw_brush_cells(brush_stamp_cells(ui.erase_brush, *target, ui.brush_radius), 4.0F, erase_color, false);
+                                    }
+                                }
                             }
                             // Add Block's outline: the cells the next click (or the box) fills.
                             if (ui.building_tool == BuildingTool::PlaceBlock && is_viewport_hovered && !IsCursorHidden()) {
@@ -5579,6 +5884,22 @@ int run_editor_app() {
                                     if (!level && ui.place_brush == BrushMode::Circle && ui.drag_stamp_cell) level = ui.drag_stamp_cell->y;
                                     if (const auto target = building_brush_target(*project, ui, ro, rd, level)) {
                                         draw_brush_cells(brush_stamp_cells(ui.place_brush, target->cell, ui.brush_radius), 4.0F, brush_color, false);
+                                        // The block as it will look: its mesh, turned, with the chosen textures.
+                                        const auto& cfg = ui.block_config;
+                                        const bool outside = cfg.exterior;
+                                        const bool piece = outside ? cfg.exterior_piece : cfg.interior && cfg.interior_piece;
+                                        const auto block = outside ? cfg.exterior_piece_block : cfg.interior_piece_block;
+                                        if ((cfg.exterior || cfg.interior) && (!piece || block < project->blocks.size())) {
+                                            const auto& materials = project->buildings[ui.selected_building].data.materials;
+                                            const auto& slots = outside ? cfg.exterior_textures : cfg.interior_textures;
+                                            std::array<std::string, 8> textures{};
+                                            for (std::size_t slot = 0; slot < 8; ++slot) {
+                                                if (!materials.empty()) textures[slot] = materials[std::min(slots[slot], materials.size() - 1U)];
+                                            }
+                                            draw_piece_preview(*project, piece ? project->blocks[block].name : std::string{}, textures,
+                                                {target->cell[0] * 4.0F, target->cell[1] * 4.0F, target->cell[2] * 4.0F},
+                                                piece ? static_cast<std::int32_t>(cfg.rotation & 3U) : 0);
+                                        }
                                     }
                                 }
                             }
@@ -5611,7 +5932,8 @@ int run_editor_app() {
             EndMode3D();
             // Previews and thumbnails keep the small near plane for close-ups.
             rlSetClipPlanes(0.05, 100000.0);
-            if (ui.render_shadows && ui.tab == EditorTab::City && project && project->city) {
+            if (ui.render_shadows && project && ((ui.tab == EditorTab::City && project->city) ||
+                    (ui.tab == EditorTab::Buildings && !project->buildings.empty()))) {
                 composite_city_shadows(render_size);
             }
             if (ui.render_sky) {
@@ -5712,7 +6034,14 @@ int run_editor_app() {
                 const auto occupied = occupied_cell_indices(building);
                 if (!occupied.empty()) {
                     const auto& sel_cell = building.cells[occupied[std::min(ui.selected_building_cell, occupied.size() - 1U)]];
-                    composite_outline([&] { draw_building_cell_mask(project->building_floor_preview_render_buffer, building, sel_cell); }, select_tint);
+                    composite_outline([&] {
+                        draw_building_cell_mask(project->building_floor_preview_render_buffer, building, sel_cell);
+                        for (const auto index : ui.building_selection) {
+                            if (index < building.cells.size() && building.cells[index].occupied) {
+                                draw_building_cell_mask(project->building_floor_preview_render_buffer, building, building.cells[index]);
+                            }
+                        }
+                    }, select_tint);
                 }
                 // Paint highlights the face it will paint instead of the whole block.
                 if (ui.building_tool != BuildingTool::PaintTexture &&
@@ -5860,8 +6189,40 @@ int run_editor_app() {
                 const std::optional<std::uint32_t> pick_floor = ui.building_view_floor_only
                     ? std::optional<std::uint32_t>(static_cast<std::uint32_t>(std::max(0, ui.building_view_floor)))
                     : std::nullopt;
-                if (ui.building_tool == BuildingTool::Select) {
-                    select_building_cell_from_viewport(*project, ui, camera, viewport_mouse_pos, last_viewport_size, pick_floor, status);
+                if (ui.building_tool == BuildingTool::Move &&
+                    begin_building_move_drag(*project, ui, camera, viewport_mouse_pos, last_viewport_size)) {
+                } else if (ui.building_tool == BuildingTool::Select || ui.building_tool == BuildingTool::Move) {
+                    // Shift adds the clicked block to the selection, or takes it out when
+                    // it was already in; a drag selects a box.
+                    const bool adding = IsKeyDown(KEY_LEFT_SHIFT) || IsKeyDown(KEY_RIGHT_SHIFT);
+                    auto keep = adding ? selected_building_cells(*project, ui) : std::vector<std::size_t>{};
+                    const bool hit = select_building_cell_from_viewport(*project, ui, camera, viewport_mouse_pos, last_viewport_size, pick_floor, status);
+                    ui.building_selection = std::move(keep);
+                    if (adding && hit && ui.building_selection.size() > 1U) {
+                        const auto clicked = selected_building_cells(*project, ui).front();
+                        if (std::erase(ui.building_selection, clicked) > 0U) {
+                            // The first block left becomes the selected one.
+                            const auto occupied = occupied_cell_indices(project->buildings[ui.selected_building].data);
+                            if (const auto found = std::ranges::find(occupied, ui.building_selection.front()); found != occupied.end()) {
+                                ui.selected_building_cell = static_cast<std::size_t>(found - occupied.begin());
+                            }
+                            ui.building_selection.erase(ui.building_selection.begin());
+                            status = "removed a block from the selection";
+                        }
+                    }
+                    ui.building_box_active = true;
+                    ui.box_select_start = viewport_mouse_pos;
+                } else if (ui.building_tool == BuildingTool::Erase) {
+                    const auto ray = get_viewport_mouse_ray(camera, viewport_mouse_pos, last_viewport_size);
+                    if (const auto target = building_erase_target(*project, ui, {ray.position.x, ray.position.y, ray.position.z},
+                            {ray.direction.x, ray.direction.y, ray.direction.z}, building_locked_level(*project, ui))) {
+                        if (ui.erase_brush == BrushMode::Box) {
+                            ui.brush_box_start = grid_point(*target);
+                        } else {
+                            erase_building_cells(*project, ui, brush_stamp_cells(ui.erase_brush, *target, ui.brush_radius), status);
+                        }
+                        ui.drag_stamp_cell = grid_point(*target);
+                    }
                 } else if (ui.building_tool != BuildingTool::Anchor) {
                     // These tools use the face hit to find the cell to edit.
                     ui.selected_building = std::min(ui.selected_building, project->buildings.size() - 1U);
@@ -5916,6 +6277,9 @@ int run_editor_app() {
             }
         }
 
+        if (project && ui.tab == EditorTab::Buildings && !project->buildings.empty()) {
+            update_building_move_drag(*project, ui, camera, viewport_mouse_pos, last_viewport_size, status);
+        }
         if (project && ui.tab == EditorTab::Buildings && !project->buildings.empty() && ui.building_tool == BuildingTool::Anchor) {
             update_anchor_gizmo(*project, ui, camera, viewport_mouse_pos, last_viewport_size, is_viewport_hovered && !IsCursorHidden());
         }
@@ -6045,6 +6409,7 @@ int run_editor_app() {
         if (IsKeyPressed(KEY_ESCAPE)) {
             ui.brush_box_start.reset();
             ui.paint_box_active = false;
+            ui.building_box_active = false;
         }
         if (IsMouseButtonReleased(MOUSE_BUTTON_LEFT) && project && ui.brush_box_start) {
             const auto start = grid_cell(*ui.brush_box_start);
@@ -6058,6 +6423,12 @@ int run_editor_app() {
                 if (const auto end = building_brush_target(*project, ui, {ray.position.x, ray.position.y, ray.position.z},
                         {ray.direction.x, ray.direction.y, ray.direction.z}, start[1])) {
                     stamp_building_cells(*project, ui, brush_box_cells(start, end->cell), status);
+                }
+            } else if (ui.tab == EditorTab::Buildings && !project->buildings.empty() && ui.building_tool == BuildingTool::Erase) {
+                const auto ray = get_viewport_mouse_ray(camera, viewport_mouse_pos, last_viewport_size);
+                if (const auto end = building_erase_target(*project, ui, {ray.position.x, ray.position.y, ray.position.z},
+                        {ray.direction.x, ray.direction.y, ray.direction.z}, start[1])) {
+                    erase_building_cells(*project, ui, brush_box_cells(start, *end), status);
                 }
             }
         }
@@ -6081,6 +6452,36 @@ int run_editor_app() {
             paint_building_faces(*project, ui, inside, status);
         }
 
+        if (IsMouseButtonReleased(MOUSE_BUTTON_LEFT) && project && ui.building_box_active && ui.tab == EditorTab::Buildings &&
+            !project->buildings.empty() && Vector2Distance(ui.box_select_start, viewport_mouse_pos) > 4.0F) {
+            // Box select: every block whose centre is inside the rectangle (on the shown
+            // floor when one floor is shown). Shift adds to the selection.
+            const auto lo = Vector2{std::min(ui.box_select_start.x, viewport_mouse_pos.x), std::min(ui.box_select_start.y, viewport_mouse_pos.y)};
+            const auto hi = Vector2{std::max(ui.box_select_start.x, viewport_mouse_pos.x), std::max(ui.box_select_start.y, viewport_mouse_pos.y)};
+            const bool adding = IsKeyDown(KEY_LEFT_SHIFT) || IsKeyDown(KEY_RIGHT_SHIFT);
+            auto picked = adding ? selected_building_cells(*project, ui) : std::vector<std::size_t>{};
+            auto& building = project->buildings[ui.selected_building].data;
+            for (std::size_t i = 0; i < building.cells.size(); ++i) {
+                const auto& cell = building.cells[i];
+                if (!cell.occupied || (ui.building_view_floor_only && static_cast<int>(cell.y) != ui.building_view_floor)) continue;
+                const Vector3 centre{(static_cast<float>(cell.x) - static_cast<float>(building.anchor_x) + 0.5F) * 4.0F,
+                    (static_cast<float>(cell.y) - static_cast<float>(building.anchor_y) + 0.5F) * 4.0F,
+                    (static_cast<float>(cell.z) - static_cast<float>(building.anchor_z) + 0.5F) * 4.0F};
+                const auto screen = GetWorldToScreenEx(centre, camera, static_cast<int>(last_viewport_size.x), static_cast<int>(last_viewport_size.y));
+                if (screen.x >= lo.x && screen.x <= hi.x && screen.y >= lo.y && screen.y <= hi.y &&
+                    std::ranges::find(picked, i) == picked.end()) picked.push_back(i);
+            }
+            if (!picked.empty()) {
+                const auto occupied = occupied_cell_indices(building);
+                if (const auto found = std::ranges::find(occupied, picked.front()); found != occupied.end()) {
+                    ui.selected_building_cell = static_cast<std::size_t>(found - occupied.begin());
+                    ui.building_cell_picked = true;
+                }
+                ui.building_selection.assign(picked.begin() + 1, picked.end());
+            }
+            status = "selected " + std::to_string(picked.size()) + (picked.size() == 1U ? " block" : " blocks");
+        }
+
         // Click and hold to keep placing with the placement tools: while the button
         // is held and the cursor moves into a new grid cell, place again. drag_stamp_cell
         // stops a held drag from placing in the same cell every frame, so dragging
@@ -6091,6 +6492,7 @@ int run_editor_app() {
             ui.drag_paint_face.reset();
             ui.brush_box_start.reset();
             ui.paint_box_active = false;
+            ui.building_box_active = false;
         }
         if (show_3d_viewport && project && is_viewport_hovered && !IsCursorHidden() &&
             IsMouseButtonDown(MOUSE_BUTTON_LEFT) && ui.gizmo_active == GizmoAxis::None && ui.camera_drag == CameraDrag::None) {
@@ -6133,6 +6535,18 @@ int run_editor_app() {
                     stamp_building_cells(*project, ui, brush_stamp_cells(ui.place_brush, target->cell, ui.brush_radius), status);
                     ui.drag_stamp_cell = grid_point(target->cell);
                 }
+            } else if (ui.tab == EditorTab::Buildings && !project->buildings.empty() && ui.building_tool == BuildingTool::Erase &&
+                       (ui.erase_brush == BrushMode::Drag || ui.erase_brush == BrushMode::Circle) && ui.drag_stamp_cell.has_value()) {
+                // A stroke stays on its first level, so holding still doesn't dig down
+                // through the blocks behind the one it just erased.
+                const auto ray = get_viewport_mouse_ray(camera, viewport_mouse_pos, last_viewport_size);
+                const auto level = building_locked_level(*project, ui).value_or(ui.drag_stamp_cell->y);
+                if (const auto target = building_erase_target(*project, ui, {ray.position.x, ray.position.y, ray.position.z},
+                        {ray.direction.x, ray.direction.y, ray.direction.z}, level);
+                    target && !(*ui.drag_stamp_cell == grid_point(*target))) {
+                    erase_building_cells(*project, ui, brush_stamp_cells(ui.erase_brush, *target, ui.brush_radius), status);
+                    ui.drag_stamp_cell = grid_point(*target);
+                }
             } else if (ui.tab == EditorTab::Buildings && !project->buildings.empty() &&
                        ui.building_tool == BuildingTool::PaintTexture && ui.paint_brush == BrushMode::Drag && ui.drag_paint_face) {
                 // Drag to paint every face the cursor passes over, once each.
@@ -6161,6 +6575,7 @@ int run_editor_app() {
 
         static bool show_csx_editor = false;
         bool open_folder_requested = open_folder_hotkey_requested;
+        bool new_map_requested = false;
         bool export_mesh_requested = false;
         bool run_export_after_popup = false;
 
@@ -6173,6 +6588,9 @@ int run_editor_app() {
             }
             if (ImGui::BeginMenu("File")) {
                 // Made with the shortcut formatter, so macOS shows Cmd.
+#ifndef __EMSCRIPTEN__
+                if (ImGui::MenuItem(ICON_FA_FILE_CIRCLE_PLUS " New map...")) new_map_requested = true;
+#endif
                 if (ImGui::MenuItem(ICON_FA_FOLDER_OPEN " Open map folder...", shortcut_label(Shortcut{KEY_O, true, false, false}).c_str())) open_folder_requested = true;
                 if (ImGui::MenuItem("Ask for load order before opening", nullptr, !ui.remember_load_order)) {
                     ui.remember_load_order = !ui.remember_load_order;
@@ -6568,6 +6986,12 @@ int run_editor_app() {
                                ui.building_tool == BuildingTool::Anchor) {
                         // Only the Anchor tool can drag it; in other tools it looked draggable but wasn't.
                         draw_building_gizmo(SbcBuilding{}, ui.anchor_axis, camera, last_viewport_size, false);
+                    } else if (ui.tab == EditorTab::Buildings && !project->buildings.empty() && ui.building_tool == BuildingTool::Move) {
+                        if (const auto layout = building_move_gizmo_layout(*project, ui, camera, last_viewport_size)) {
+                            const auto hovered = ui.building_move_axis != GizmoAxis::None ? ui.building_move_axis
+                                : is_viewport_hovered ? pick_gizmo(*layout, camera, viewport_mouse_pos, last_viewport_size, false) : GizmoAxis::None;
+                            draw_gizmo(*layout, hovered, false);
+                        }
                     }
                     EndMode3D();
                     end_game_texture_mode();
@@ -6609,9 +7033,12 @@ int run_editor_app() {
 
                 // The box selection rectangle (drawn in screen space over the
                 // image while a box drag is going on).
-                if ((ui.box_select_active || ui.paint_box_active) && IsMouseButtonDown(MOUSE_BUTTON_LEFT)) {
-                    const ImVec2 p0{min_pos.x + ui.box_select_start.x, min_pos.y + ui.box_select_start.y};
-                    const ImVec2 p1{min_pos.x + viewport_mouse_pos.x, min_pos.y + viewport_mouse_pos.y};
+                if ((ui.box_select_active || ui.paint_box_active || ui.building_box_active) && IsMouseButtonDown(MOUSE_BUTTON_LEFT)) {
+                    // ImGui 1.93 skips rectangles whose min is past their max, so order the corners.
+                    const ImVec2 p0{min_pos.x + std::min(ui.box_select_start.x, viewport_mouse_pos.x),
+                        min_pos.y + std::min(ui.box_select_start.y, viewport_mouse_pos.y)};
+                    const ImVec2 p1{min_pos.x + std::max(ui.box_select_start.x, viewport_mouse_pos.x),
+                        min_pos.y + std::max(ui.box_select_start.y, viewport_mouse_pos.y)};
                     auto* dl = ImGui::GetWindowDrawList();
                     dl->AddRectFilled(p0, p1, IM_COL32(120, 180, 255, 40));
                     dl->AddRect(p0, p1, IM_COL32(150, 200, 255, 220));
@@ -6624,6 +7051,9 @@ int run_editor_app() {
                 if (project && ui.show_coordinates) {
                     draw_coordinate_readout(*project, ui, camera, image_min, image_max,
                         viewport_mouse_pos, last_viewport_size, is_viewport_hovered, overlay_bottom);
+                }
+                if (ui.tab == EditorTab::Blocks && ui.block_transform != BlockTransform::None) {
+                    draw_block_transform_overlay(ui, image_min, image_max, viewport_mouse_pos);
                 }
             }
             ImGui::End();
@@ -6793,6 +7223,91 @@ int run_editor_app() {
             }
 #endif
         }
+
+#ifndef __EMSCRIPTEN__
+        // New map: an empty city2.sbc in a new folder, then opened like any other map.
+        // The game only uses the round map's terrain (isMapAutoGenerated) for a folder
+        // called "round", so that terrain fixes the name.
+        static std::array<char, 1024> new_map_parent{};
+        static std::array<char, 128> new_map_name{};
+        static int new_map_terrain = 0;
+        static bool new_map_copy_assets = true;
+        if (new_map_requested) {
+            const auto parent = project ? project->root.parent_path().string() : std::string{};
+            new_map_parent.fill('\0');
+            std::copy_n(parent.data(), std::min(parent.size(), new_map_parent.size() - 1U), new_map_parent.data());
+            new_map_name.fill('\0');
+            std::copy_n("newmap", 6, new_map_name.data());
+            new_map_copy_assets = project.has_value();
+            ImGui::OpenPopup("New Map");
+        }
+        if (ImGui::BeginPopupModal("New Map", nullptr, ImGuiWindowFlags_AlwaysAutoResize)) {
+            ImGui::SetNextItemWidth(420.0F);
+            ImGui::InputText("Location", new_map_parent.data(), new_map_parent.size());
+            ImGui::SameLine();
+            if (ImGui::Button("Browse...")) {
+                try {
+                    if (const auto folder = dialog_pick_folder(new_map_parent.data())) {
+                        const auto text = folder->string();
+                        new_map_parent.fill('\0');
+                        std::copy_n(text.data(), std::min(text.size(), new_map_parent.size() - 1U), new_map_parent.data());
+                    }
+                } catch (const std::exception& error) {
+                    report_failure(status, std::string{"Browse failed: "} + error.what());
+                }
+            }
+            ImGui::Combo("Terrain", &new_map_terrain, "City (shoreline and road patches)\0Round (open island)\0");
+            if (new_map_terrain == 1) {
+                ImGui::TextDisabled("The game only uses round terrain for a map folder named \"round\".");
+            } else {
+                ImGui::SetNextItemWidth(200.0F);
+                ImGui::InputText("Name", new_map_name.data(), new_map_name.size());
+            }
+            ImGui::BeginDisabled(!project);
+            ImGui::Checkbox("Copy blocks, buildings and textures from the open map", &new_map_copy_assets);
+            ImGui::EndDisabled();
+            const std::filesystem::path folder = std::filesystem::path{new_map_parent.data()} /
+                (new_map_terrain == 1 ? "round" : new_map_name.data());
+            std::error_code exists_error;
+            const bool taken = std::filesystem::exists(folder, exists_error) && !std::filesystem::is_empty(folder, exists_error);
+            const std::string_view name{new_map_name.data()};
+            const bool plain_name = new_map_terrain == 1 ||
+                (!name.empty() && name != "." && name != ".." && name.find_first_of("/\\:") == std::string_view::npos);
+            const bool valid = new_map_parent[0] != '\0' && plain_name;
+            if (!plain_name) ImGui::TextColored(ImVec4(1.0F, 0.6F, 0.3F, 1.0F), "The name must be one folder name, without / \\ or :.");
+            if (taken) ImGui::TextColored(ImVec4(1.0F, 0.6F, 0.3F, 1.0F), "%s already has files in it.", folder.string().c_str());
+            ImGui::Separator();
+            ImGui::BeginDisabled(!valid || taken);
+            if (ImGui::Button("Create")) {
+                try {
+                    std::filesystem::create_directories(folder);
+                    if (project && new_map_copy_assets) {
+                        // The open map's files on disk; unsaved edits stay in the open map.
+                        for (const char* sub : {"block", "building", "buildblock", "texture", "texturematerial"}) {
+                            if (std::filesystem::is_directory(project->root / sub)) {
+                                std::filesystem::copy(project->root / sub, folder / sub, std::filesystem::copy_options::recursive);
+                            }
+                        }
+                        for (const char* name : {"test.csx", "asphalt2.png", "asphalt2_material.png"}) {
+                            if (std::filesystem::exists(project->root / name)) std::filesystem::copy_file(project->root / name, folder / name);
+                        }
+                    }
+                    SbcMap map{};
+                    map.version = 12;
+                    write_file_bytes(folder / "city2.sbc", rebuild_sbc(map));
+                    pending_load_folder = folder;
+                    load_choice_approved = false;
+                    ImGui::CloseCurrentPopup();
+                } catch (const std::exception& error) {
+                    report_failure(status, std::string{"New map failed: "} + error.what());
+                }
+            }
+            ImGui::EndDisabled();
+            ImGui::SameLine();
+            if (ImGui::Button("Cancel")) ImGui::CloseCurrentPopup();
+            ImGui::EndPopup();
+        }
+#endif
 
         if (export_mesh_requested && project) {
             std::string reason;
@@ -7201,7 +7716,7 @@ int run_editor_app() {
                 }
                 if (screenshot_tab == "pieces") { ui.tab = EditorTab::City; ui.city_tool = CityTool::Piece; }
                 if (screenshot_tab == "buildblocks") ui.tab = EditorTab::Buildblocks;
-                if (screenshot_tab == "blocks") {
+                if (screenshot_tab == "blocks" || screenshot_tab == "blocks_rotate") {
                     ui.tab = EditorTab::Blocks;
                     // Show a selection: the first patch, or else the first box.
                     if (!project->blocks.empty()) {
@@ -7209,6 +7724,13 @@ int run_editor_app() {
                         if (!block.authored_patches.empty()) ui.block_element = BlockElementKind::Patch;
                         else if (!block.lights.empty()) ui.block_element = BlockElementKind::Box;
                         ui.block_element_index = 0;
+                    }
+                    // A Z-locked rotate in progress, for the transform overlay.
+                    if (screenshot_tab == "blocks_rotate") {
+                        ui.block_vertex_mode = false;
+                        ui.block_selection_block = ui.selected_block;
+                        start_block_transform(*project, ui, BlockTransform::Rotate, {300.0F, 200.0F});
+                        ui.block_transform_axis = 2;
                     }
                 }
                 if (screenshot_tab == "win_buildings") ui.show_building_browser = true;

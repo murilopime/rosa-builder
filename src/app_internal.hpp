@@ -514,10 +514,13 @@ struct EditorProject {
     std::optional<std::size_t> building_floor_preview_building;
     std::optional<std::uint32_t> building_floor_preview_floor{};
     bool building_floor_preview_roofs{true};
+    // The building view is turned like the building's first placement on the map, so
+    // pieces show (and paint) the textures the game gives them (native_turned_piece_slot).
+    std::int32_t building_floor_preview_turns{};
     bool building_floor_preview_dirty{true};
     std::future<PreparedRenderBuild> building_floor_preview_job;
     bool building_floor_preview_again{};
-    std::tuple<std::size_t, std::optional<std::uint32_t>, bool> building_floor_preview_job_view;
+    std::tuple<std::size_t, std::optional<std::uint32_t>, bool, std::int32_t> building_floor_preview_job_view;
     bool render_buffers_dirty{true};
     // True while the user is in the middle of a gesture (button held or gizmo drag).
     // Whole-scene rebuilds wait for it to end so dragging stays smooth.
@@ -562,6 +565,9 @@ struct EditorProject {
         std::future<NearBuildingBuffers> buffers;
     };
     std::unordered_map<std::size_t, NearBuildingJob> building_near_jobs;
+    // Per template: the far mesh it was checked against, and whether turning it changes
+    // a piece's textures (placement_texture_turns).
+    std::unordered_map<std::size_t, std::pair<unsigned int, bool>> building_turn_textures;
     std::uint64_t placement_override_fingerprint{};
     std::uint64_t placement_override_build_target_fingerprint{};
     struct PreparedPlacementOverride {
@@ -797,10 +803,12 @@ struct CityAnyPick {
 // set on a cell.
 enum class BuildingTool {
     Select,
+    Move,
     PlaceBlock,
     PaintTexture,
     ItemSet,
     Anchor,
+    Erase,
 };
 
 // How Add Block, Paint, and Piece apply. Single: one per click. Drag: hold and move
@@ -1033,8 +1041,24 @@ struct EditorUi {
     int block_transform_handle{-1};        // which handle (block_editor.cpp), -1 the whole element
     Vector2 block_transform_mouse{};
     std::optional<SblBlockMesh> block_transform_preview;
+    // What the running transform shows, Blender style: the pivot (world and screen),
+    // the axis in effect (a handle's or the locked one), and the header readout.
+    Vector3 block_transform_pivot{};
+    Vector2 block_transform_pivot_screen{};
+    int block_transform_shown_axis{-1};
+    std::string block_transform_readout;
     // The handle under the mouse, for the hover colour.
     int block_hover_handle{-1};
+    // Snapping for G and the handles (cells), the arrow-key nudge, and R (degrees).
+    float block_snap{1.0F / 16.0F};
+    float block_rotate_snap{15.0F};
+    // What a move snaps to: 0 the grid (block_snap), 1 other points, 2 edges.
+    int block_snap_target{0};
+    bool block_show_normals{};
+    // Erase tool: a click turns off the clicked box side or removes the clicked patch.
+    bool block_erase_faces{};
+    // Which of the picked surface's faces pick_block_element hit (in its face order).
+    std::size_t block_element_face{};
     // Vertex mode (Tab toggles, like Blender's edit mode): click, Shift+click, or drag a
     // box to pick points across every surface, then G/S/R or the arrows move them.
     // Off, a click picks a whole patch or box.
@@ -1124,6 +1148,7 @@ struct EditorUi {
     // Each brush tool keeps its own mode; brush_radius sizes Circle.
     BrushMode place_brush{BrushMode::Drag};
     BrushMode paint_brush{BrushMode::Drag};
+    BrushMode erase_brush{BrushMode::Drag};
     BrushMode piece_brush{BrushMode::Drag};
     int brush_radius{2};
     // Box: the cell where the press started (Paint: box_select_start on screen).
@@ -1131,6 +1156,16 @@ struct EditorUi {
     bool paint_box_active{};
     // Add Block places on building_view_floor's level instead of against faces.
     bool building_level_locked{};
+    // Building cells (indices into cells) selected besides selected_building_cell,
+    // by box or Shift-click. Delete and the arrow keys act on all of them.
+    std::vector<std::size_t> building_selection;
+    bool building_box_active{};
+    // The Move tool's gizmo drag: the handle held, where the drag started, and how
+    // many cells the selection has moved so far.
+    GizmoAxis building_move_axis{GizmoAxis::None};
+    Vector3 building_move_origin{};
+    Vector2 building_move_mouse{};
+    std::array<std::int32_t, 3> building_move_applied{};
     std::size_t selected_city_street{};
     std::size_t selected_city_intersection{};
     std::size_t selected_city_building{};
@@ -1427,10 +1462,15 @@ void draw_gpu_mesh_instances(const GpuMesh& mesh, const std::vector<Matrix>& tra
 inline constexpr float kNearLodDistance = 192.0F;
 // A template's near-view mesh (rooms, doorways, glass; no shell window faces),
 // built the first time it is needed while `build_budget` > 0 (each build uses one).
-const GpuMesh* building_near_mesh(EditorProject& project, std::size_t asset_index, int& build_budget);
+// The turns a placement's near mesh needs: its own when turning it changes a piece's
+// textures (native_turned_piece_slot), else 0 so its placements share one mesh.
+std::int32_t placement_texture_turns(EditorProject& project, std::size_t asset_index, const SbcBuilding& placement);
+// Near meshes are kept by template and turns.
+std::size_t building_near_key(std::size_t asset_index, std::int32_t turns);
+const GpuMesh* building_near_mesh(EditorProject& project, std::size_t asset_index, int& build_budget, std::int32_t turns = 0);
 // Drops near meshes that haven't been used for a few seconds.
 void evict_building_near_models(EditorProject& project);
-// Placements drawn with the near view this frame: (asset index, placement transform).
+// Placements drawn with the near view this frame: (building_near_key, placement transform).
 std::vector<std::pair<std::size_t, Matrix>>& near_lod_placements();
 // One mesh and the transforms to draw it at, for draw_gpu_mesh_batch.
 struct GpuMeshDraw {
@@ -1593,6 +1633,7 @@ float street_object_range();
 void draw_city_traffic_light_poles(const EditorProject& project, const MapScene& scene, Vector3 camera_position);
 void draw_city_shadow_volumes(EditorProject& project, const Camera3D& camera, float max_distance);
 void composite_city_shadows(Vector2 viewport_size);
+void draw_building_view_shadow_volume(const EditorProject& project, std::size_t building_index, const GpuBuildingRenderModel& rooms);
 void draw_city_cursor(CityGridPoint point, float unit_size, CityTool tool);
 // Work grids size their lines in screen pixels for this camera and viewport.
 void set_grid_view(const Camera3D& camera, float viewport_height);
@@ -1673,7 +1714,7 @@ void project_archive_step(const EditorProject& project, CsxArchive& archive, std
 void project_archive_finish(CsxArchive& archive);
 void import_project_archive(ArchiveWorkspace& workspace, const EditorProject& project);
 void save_archive_to(ArchiveWorkspace& workspace, std::filesystem::path path);
-bool save_archive_workspace(ArchiveWorkspace& workspace);
+bool save_archive_workspace(ArchiveWorkspace& workspace, const std::vector<bool>* drop = nullptr);
 void service_archive_file_jobs(ArchiveWorkspace& workspace);
 bool archive_file_jobs_pending(const ArchiveWorkspace& workspace);
 void draw_csx_editor(ArchiveWorkspace& workspace, bool& open, EditorProject* project, EditorUi& ui, std::string& status);
@@ -1744,6 +1785,19 @@ std::vector<GridCell> brush_stamp_cells(BrushMode mode, GridCell center, int rad
 // Outlines the cells a brush will fill, one box around them all when `merged`.
 void draw_brush_cells(const std::vector<GridCell>& cells, float unit, Color color, bool merged);
 void stamp_building_cells(EditorProject& project, EditorUi& ui, const std::vector<GridCell>& cells, std::string& status);
+// Erase's target: the clicked block's cell (from the anchor), or the cursor's cell on `level`.
+std::optional<GridCell> building_erase_target(const EditorProject& project, const EditorUi& ui,
+    Vec3 ro, Vec3 rd, std::optional<std::int32_t> level);
+void erase_building_cells(EditorProject& project, EditorUi& ui, const std::vector<GridCell>& cells, std::string& status);
+// The selected block and the rest of the selection, as indices into cells.
+std::vector<std::size_t> selected_building_cells(const EditorProject& project, const EditorUi& ui);
+// Moves the selection by whole cells; the status says why when it can't.
+void move_selected_building_cells(EditorProject& project, EditorUi& ui, std::array<std::int32_t, 3> delta, std::string& status);
+void duplicate_building_floor(EditorProject& project, EditorUi& ui, std::uint32_t level, std::string& status);
+// Pulls blocks off the last X/Z row (pull_sbb_edge_inward), or selects them when there is no room.
+void fix_building_edge(EditorProject& project, EditorUi& ui, std::string& status);
+// "Buildblock office01", "Piece wall_a / desk": what a cell holds, by name.
+std::string building_cell_label(const SbbBuilding& building, const SbbCell& cell);
 // Paint's Box and Loop: paint every listed (cell, slot) face, whose centre picks the
 // wall side in Wall type mode.
 void paint_building_faces(EditorProject& project, EditorUi& ui, const std::vector<BuildingFacePick>& faces, std::string& status);
@@ -1780,6 +1834,8 @@ void draw_block_inspector(EditorProject& project, EditorUi& ui, std::string& sta
 // Block editor (block_editor.cpp): the selected patch or box of the selected block.
 void duplicate_block_element(EditorProject& project, EditorUi& ui);
 void delete_block_element(EditorProject& project, EditorUi& ui);
+// A box side or a new flat patch from the 3 or 4 picked points; returns what it did.
+std::string fill_block_face(EditorProject& project, EditorUi& ui);
 void nudge_block_element(EditorProject& project, EditorUi& ui, Vec3f delta);
 // Ctrl+A / Alt+A in the Blocks tab: every point of the block, or none (vertex mode).
 void block_select_all(EditorProject& project, EditorUi& ui, bool select);

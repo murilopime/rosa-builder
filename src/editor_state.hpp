@@ -62,4 +62,23 @@ struct BrushFace {
 // are one kind, so a loop runs all the way round a floor.
 std::vector<std::size_t> brush_face_loop(const std::vector<BrushFace>& faces, std::size_t start);
 
+// Moves the occupied cells at `cells` (indices into building.cells) by `delta` grid
+// cells, growing the grid like shift_sbb_grid_for_cell when they go negative. Refuses
+// without changing anything when a target is filled by a cell that isn't moving, or
+// leaves the 64-cell grid (X and Z stop at max_filled_sbb_xz). Returns the moved cells' new indices, in the same order.
+std::optional<std::vector<std::size_t>> move_sbb_cells(
+    SbbBuilding& building, const std::vector<std::size_t>& cells, std::array<std::int32_t, 3> delta);
+
+// Inserts a copy of level `level` above it: every cell above moves up one, and the
+// anchor too when it is above. False, unchanged, when the top level would leave the grid.
+bool duplicate_sbb_level(SbbBuilding& building, std::uint32_t level);
+
+// Moves every filled cell one row toward 0 on each of X and Z that has a filled cell past
+// max_filled_sbb_xz, with the anchor, so the building stays where it is in the city.
+// False, unchanged, when such an axis's first row is filled too or its anchor is at 0.
+bool pull_sbb_edge_inward(SbbBuilding& building);
+
+// Empties a cell the way deleting a block does.
+void clear_sbb_cell(SbbCell& cell);
+
 } // namespace pafta

@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: GPL-2.0-only
 cmake_minimum_required(VERSION 3.24)
 
-project(pafta VERSION 0.1.1 LANGUAGES CXX)
+project(pafta VERSION 0.2.0 LANGUAGES CXX)
 
 # Product name and version shown in the window title and menu bar.
 add_compile_definitions(PAFTA_VERSION="${PROJECT_VERSION}")
@@ -88,15 +88,9 @@ set(BUILD_EXAMPLES OFF CACHE BOOL "" FORCE)
 set(BUILD_GAMES OFF CACHE BOOL "" FORCE)
 FetchContent_Declare(
   raylib
-  URL https://github.com/raysan5/raylib/archive/refs/tags/5.5.tar.gz
+  URL https://github.com/raysan5/raylib/archive/refs/tags/6.2.tar.gz
 )
-# raylib 5.5 still asks for CMake policies older than 3.10. Apply the CMake 4
-# compatibility setting to that library only, not to the editor's build.
-function(pafta_add_raylib)
-  set(CMAKE_POLICY_VERSION_MINIMUM 3.10)
-  FetchContent_MakeAvailable(raylib)
-endfunction()
-pafta_add_raylib()
+FetchContent_MakeAvailable(raylib)
 get_target_property(raylib_include_dirs raylib INTERFACE_INCLUDE_DIRECTORIES)
 set_property(TARGET raylib APPEND PROPERTY INTERFACE_SYSTEM_INCLUDE_DIRECTORIES "${raylib_include_dirs}")
 
@@ -104,7 +98,7 @@ set_property(TARGET raylib APPEND PROPERTY INTERFACE_SYSTEM_INCLUDE_DIRECTORIES 
 FetchContent_Declare(
   imgui
   GIT_REPOSITORY https://github.com/ocornut/imgui.git
-  GIT_TAG fd13a1e8923a0a7077b404fc36fd063b25a0c0b5
+  GIT_TAG 4e02e84cbb85d48881388e7090c2dfa1708c02a1 # v1.93.0-docking
 )
 FetchContent_MakeAvailable(imgui)
 
@@ -112,7 +106,7 @@ FetchContent_MakeAvailable(imgui)
 FetchContent_Declare(
   rlimgui
   GIT_REPOSITORY https://github.com/raylib-extras/rlImGui.git
-  GIT_TAG db8239140a68bf9a07f4499d2875d7cefa8fa7e6
+  GIT_TAG 1550009359ad975927f7f0e4a3f47e3f27123ea9
 )
 FetchContent_MakeAvailable(rlimgui)
 

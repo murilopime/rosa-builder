@@ -740,6 +740,20 @@ std::uint32_t material_for_piece_face(const SbbCell& cell, std::uint32_t slot, b
     return material_for_cell_slot(cell, piece_face_slot(slot, interior));
 }
 
+// A piece face's slot when its placement is turned. Each quarter turn the game moves
+// slots 1-4 of the cell's texture sets one place up (Sbb_RemapAndPopulateWorkingCells
+// @27d00: new[1..4] = old[4], old[1], old[2], old[3]) and turns the piece to its next
+// rotated copy, whose side faces count their slot 1-4 one up (RotateEntryY90 @4d170).
+// So side faces keep their texture, but top and bottom faces (0x30000/0x40000), and
+// inside pieces' slots 9-12 (the outside set), read the slot `turns` places before.
+std::uint32_t native_turned_piece_slot(std::uint32_t slot, std::uint32_t orientation, std::int32_t turns) {
+    const auto back = [&](std::uint32_t first) { return ((slot - first + 4U - static_cast<std::uint32_t>(turns & 3)) & 3U) + first; };
+    const auto axis = orientation & 0xf0000U;
+    if ((axis == 0x30000U || axis == 0x40000U) && slot >= 1U && slot <= 4U) return back(1U);
+    if (slot >= 9U && slot <= 12U) return back(9U);
+    return slot;
+}
+
 std::array<Vec3, 4> native_preview_cube_face_vertices(const SbbCell& cell, std::uint32_t face, float unit_size) {
     std::array<Vec3, 4> vertices{};
     const auto& corners = native_preview_face_corners[face];
@@ -1695,6 +1709,15 @@ void stamp_city_portal_cells(CityCornerStampMap& stamps, const SbcMap& map) {
 // calls UpdateMapTopHeight when the local layer is the anchor layer). Each cell's
 // tile is found with the checked city placement transform (rotation around the
 // anchor), using the rotated centre of the cell.
+// Sbb_RemapAndPopulateWorkingCells turns the working grid a quarter turn at a time,
+// moving index i to size - 1 - i across the axis it flips, so a cell in the last row
+// (index == size) lands at -1 and is lost. The first turn flips Z, the second X. Shipped
+// buildings keep that row empty.
+bool native_rotation_drops_cell(const SbbBuilding& building, const SbbCell& cell, std::int32_t rotation) {
+    const auto turns = rotation & 3;
+    return (turns >= 1 && cell.z == building.size_y) || (turns >= 2 && cell.x == building.size_x);
+}
+
 void stamp_city_building_footprints(
     CityCornerStampMap& stamps,
     const SbcMap& map,
@@ -1708,7 +1731,8 @@ void stamp_city_building_footprints(
         const auto height = static_cast<float>(placement.y) * 4.0F;
         for (const auto& cell : building->cells) {
             // The anchor layer's placed cells (the ones with an exterior block word).
-            if (cell.exterior_block() == 0U || cell.y != building->anchor_y) {
+            if (cell.exterior_block() == 0U || cell.y != building->anchor_y ||
+                native_rotation_drops_cell(*building, cell, placement.rotation)) {
                 continue;
             }
             const Vec3 local{
@@ -1866,7 +1890,12 @@ std::vector<std::vector<std::size_t>> overwritten_building_cells(
         const auto& placement = map.buildings[index];
         for (std::size_t c = 0; c < building->cells.size(); ++c) {
             const auto& cell = building->cells[c];
-            if (!cell.occupied || cell.exterior_block() == 0U) continue;
+            if (!cell.occupied) continue;
+            if (native_rotation_drops_cell(*building, cell, placement.rotation)) {
+                overwritten[index].push_back(c);
+                continue;
+            }
+            if (cell.exterior_block() == 0U) continue;
             const Vec3 local{
                 (static_cast<float>(cell.x) - static_cast<float>(building->anchor_x) + 0.5F) * 4.0F,
                 0.0F,
@@ -1880,6 +1909,21 @@ std::vector<std::vector<std::size_t>> overwritten_building_cells(
         }
     }
     return overwritten;
+}
+
+bool native_turn_changes_piece_textures(const SbbBuilding& building) {
+    return std::ranges::any_of(building.cells, [](const SbbCell& cell) {
+        if (!cell.occupied) return false;
+        // Whether slots 1-4 of a texture set (0 outside, 8 inside) differ.
+        const auto varies = [&](std::size_t set) {
+            const auto* slots = cell.shorts.data() + set;
+            return std::any_of(slots + 2, slots + 5, [&](std::uint16_t v) { return v != slots[1]; });
+        };
+        const auto is_piece = [](std::uint32_t word) { return (word & 0xe0000000U) == 0x80000000U; };
+        // An outside piece's top and bottom read the outside set. An inside piece's read
+        // the inside set, and its slots 9-12 the outside set (piece_face_slot).
+        return (is_piece(cell.exterior_block()) && varies(0)) || (is_piece(cell.interior_block()) && (varies(8) || varies(0)));
+    });
 }
 
 std::vector<PlacementOverrideRenderBuffer> build_placement_override_render_buffers(
@@ -3187,10 +3231,6 @@ std::optional<CityTerrain> build_city_terrain(
     const CityCornerStampMap& stamps,
     const std::vector<CityTileCell>& tile_cells,
     float unit_size) {
-    if (map.intersections.empty()) {
-        return std::nullopt;
-    }
-
     // The ground is thrown away where the land-use mask bit is clear: every cell that a
     // street tile, district cell, or building's anchor layer stamped (see
     // CityCornerStampMap::stamp). Buildings and pieces have no ground under them.
@@ -3217,6 +3257,9 @@ std::optional<CityTerrain> build_city_terrain(
         min_z = std::min(min_z, building.z);
         max_z = std::max(max_z, building.z);
     }
+    // A new, empty map still has the island: centre it on the island's middle
+    // (source sample 640, world 1024, cell 256).
+    if (min_x > max_x) min_x = max_x = min_z = max_z = 256;
 
     // Plenty of padding, so building footprints and road curbs near the edge still
     // stand on solid ground.
@@ -3713,7 +3756,8 @@ BuildingRenderBuffer build_native_building_render_buffer(
     const std::vector<NamedBlockMesh>& block_meshes,
     const std::vector<NamedBuildblockTemplate>& buildblock_templates,
     std::optional<std::uint32_t> floor,
-    bool roofs) {
+    bool roofs,
+    std::int32_t turns) {
     PAFTA_PROFILE_FUNCTION();
     BuildingRenderBuffer buffer;
     const auto unit_size = buffer.unit_size;
@@ -3803,9 +3847,10 @@ BuildingRenderBuffer build_native_building_render_buffer(
                     *mesh,
                     origin,
                     rotation,
-                    [&](BuildingRenderBuffer&, const SblBlockFace&, const NativeRotatedBlockFace& rotated_face) {
-                        tag(piece_face_slot(rotated_face.material, false));
-                        return material_for_piece_face(cell, rotated_face.material, false);
+                    [&](BuildingRenderBuffer&, const SblBlockFace& face, const NativeRotatedBlockFace& rotated_face) {
+                        const auto slot = native_turned_piece_slot(rotated_face.material, face.orientation, turns);
+                        tag(piece_face_slot(slot, false));
+                        return material_for_piece_face(cell, slot, false);
                     });
             }
         }
@@ -3821,9 +3866,10 @@ BuildingRenderBuffer build_native_building_render_buffer(
                     *mesh,
                     origin,
                     rotation,
-                    [&](BuildingRenderBuffer&, const SblBlockFace&, const NativeRotatedBlockFace& rotated_face) {
-                        tag(piece_face_slot(rotated_face.material, true));
-                        return material_for_piece_face(cell, rotated_face.material, true);
+                    [&](BuildingRenderBuffer&, const SblBlockFace& face, const NativeRotatedBlockFace& rotated_face) {
+                        const auto slot = native_turned_piece_slot(rotated_face.material, face.orientation, turns);
+                        tag(piece_face_slot(slot, true));
+                        return material_for_piece_face(cell, slot, true);
                     });
             }
         }
@@ -4051,12 +4097,13 @@ BuildingRenderBuffer build_city_building_full_render_buffer(
     const SbbBuilding& building,
     const std::vector<NamedBlockMesh>& block_meshes,
     const std::vector<NamedBuildblockTemplate>& buildblock_templates,
-    BuildingLod lod) {
+    BuildingLod lod,
+    std::int32_t turns) {
     // City placement uses the game's building buffer, not the editor's floor-tool
     // preview. The preview treats placed_flag bits as optional floor and ceiling
     // guides; using it in the city dropped the visible top face (face 5) on solid top
     // cells, which made roofs or top floors disappear.
-    return select_building_lod(build_native_building_render_buffer(building, block_meshes, buildblock_templates), lod);
+    return select_building_lod(build_native_building_render_buffer(building, block_meshes, buildblock_templates, std::nullopt, true, turns), lod);
 }
 
 BuildingRenderBuffer select_building_lod(BuildingRenderBuffer buffer, BuildingLod lod) {

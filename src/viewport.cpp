@@ -454,10 +454,8 @@ void focus_camera_on_city(Camera3D& camera, const EditorProject& project) {
     for (const auto& building : project.city->data.buildings) {
         include(building.x, building.y, building.z);
     }
-    if (point_count == 0U) {
-        camera = default_camera();
-        return;
-    }
+    // An empty map: look at the middle of the island, where its ground is built.
+    if (point_count == 0U) include(256, 6, 256);
     const float center_x = (min_x + max_x) * 0.5F;
     const float center_z = (min_z + max_z) * 0.5F;
     const float span_x = std::max(max_x - min_x, 1.0F);

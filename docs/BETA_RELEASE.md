@@ -66,7 +66,7 @@ Some research pages have no binary hash or point to decompiled code kept outside
 
 The CPU code for formats, scenes, and editor state has its own library and test targets. Keeping binary parsing apart from GPU uploads makes it easy to test. The code also keeps the raw bytes for small patches and marks many rules as coming from the game, so the formats can be reviewed without guessing.
 
-This pass followed Noche's reader-first guidelines and Ponytail for code, and plain-writing guidance for the docs. The archive workspace now lives in `ui_archive.cpp`. Native dialogs go through one NFD adapter, and checked disk writes and native UV orientation each have a single implementation. Compatibility code stays only where a platform or format really needs it. Rules we could not find in the game are written down as unknown, not treated as confirmed.
+This pass followed Noche's reader-first guidelines for code, and plain-writing guidance for the docs. The archive workspace now lives in `ui_archive.cpp`. Native dialogs go through one NFD adapter, and checked disk writes and native UV orientation each have a single implementation. Compatibility code stays only where a platform or format really needs it. Rules we could not find in the game are written down as unknown, not treated as confirmed.
 
 The cleanup removed unreachable record tables, an unused 2D preview, old selection helpers, and the retired Pieces shortcut. It kept the current inspectors, the buildblock canvas, the 3D preview, and the named Preferences shortcut. Comments now explain who owns which state, source-record indices, packed-file rules, and input limits.
 

@@ -197,10 +197,12 @@ bool level_stepper(const char* label, int& level, int lo, int hi) {
 
 // The brush strip shared by Add Block, Paint, and Piece: how a click applies, the
 // circle's size, and the level lock. Every brush tool draws the same strip.
+bool has_brush_strip(EditorUi& ui) {
+    return active_brush(ui) != nullptr || (ui.tab == EditorTab::City && (ui.city_tool == CityTool::Road || ui.city_tool == CityTool::Building));
+}
+
 void brush_strip(EditorUi& ui) {
     auto* brush = active_brush(ui);
-    if (brush == nullptr && !(ui.tab == EditorTab::City && (ui.city_tool == CityTool::Road || ui.city_tool == CityTool::Building))) return;
-    toolbar_divider();
     if (brush != nullptr) {
         const bool paint = brush == &ui.paint_brush;
         struct Mode { const char* icon; BrushMode mode; const char* tip; };
@@ -224,7 +226,7 @@ void brush_strip(EditorUi& ui) {
         if (paint) return;
     }
     // Level lock: building mode locks to the shown floor (stepped in the view group).
-    ImGui::SameLine();
+    if (brush != nullptr) ImGui::SameLine();
     if (ui.tab == EditorTab::Buildings) {
         if (tool_button(ui.building_level_locked ? ICON_FA_LOCK : ICON_FA_LOCK_OPEN, ui.building_level_locked, ui,
                 "Lock the level: place on the chosen floor instead of against faces")) {
@@ -299,6 +301,7 @@ void draw_piece_brush(EditorProject& project, EditorUi& ui, std::string& status)
 const char* tool_hint(const EditorUi& ui) {
     if (ui.tab == EditorTab::Blocks) {
         if (ui.block_paint_faces) return "Choose a texture in Assets > Textures. Click a patch or box to paint the displayed slot.";
+        if (ui.block_erase_faces) return "Click a box side to remove it, or a patch to delete it. Turn sides back on under Box > Sides.";
         return ui.block_vertex_mode
             ? "Points: click or drag a box to pick (Shift adds, Ctrl+A all), drag a point to move, G/S/R transform. Tab: surfaces."
             : "Surfaces: click to pick. Drag the arrows and handles, or G move, S scale, R rotate (X/Y/Z lock). Tab: points.";
@@ -307,8 +310,10 @@ const char* tool_hint(const EditorUi& ui) {
     if (ui.tab == EditorTab::Buildblocks) return "Choose a buildblock template, then edit its layers, cells, and connections in Properties.";
     if (ui.tab == EditorTab::Buildings) {
         switch (ui.building_tool) {
-            case BuildingTool::Select: return "Click a block to select it. Delete removes it; Tab cycles blocks.";
-            case BuildingTool::PlaceBlock: return "Click a face to add a block against it. Brush: single, drag, box, or circle; the lock keeps it on one floor.";
+            case BuildingTool::Select: return "Click a block, Shift+click or drag a box for more. Delete removes them.";
+            case BuildingTool::Move: return "Select blocks like Select, then drag an arrow to move them. Esc puts them back.";
+            case BuildingTool::Erase: return "Click or drag over blocks to remove them. Brush: single, drag, box, or circle; the lock keeps it on one floor.";
+            case BuildingTool::PlaceBlock: return "Click a face to add a block against it. R turns a piece. Brush: single, drag, box, or circle; the lock keeps it on one floor.";
             case BuildingTool::PaintTexture: return ui.paint_side_code ? "Pick a wall type in Properties, then click walls. Brush: single, drag, box, or loop."
                                                                        : "Pick a material in Properties, then click faces. Brush: single, drag, box, or loop.";
             case BuildingTool::ItemSet: return "Pick an item set in Properties, then click a block. Delete clears the selected block's set.";
@@ -386,7 +391,6 @@ void draw_toolbar_window(EditorProject* project, EditorUi& ui, Camera3D& camera,
                 {ICON_FA_ERASER, CityTool::Erase, "Erase"},
             };
             if (tool_row(tools, ui.city_tool, ui) && ui.city_tool != CityTool::Road) ui.pending_road_start.reset();
-            brush_strip(ui);
             toolbar_divider();
             if (tool_button(ICON_FA_EYE, ui.render_roads, ui, "Game preview: terrain and finished roads")) ui.render_roads = true;
             ImGui::SameLine();
@@ -401,13 +405,14 @@ void draw_toolbar_window(EditorProject* project, EditorUi& ui, Camera3D& camera,
         } else if (ui.tab == EditorTab::Buildings && !project->buildings.empty()) {
             static constexpr ToolEntry<BuildingTool> tools[] = {
                 {ICON_FA_ARROW_POINTER, BuildingTool::Select, "Select block"},
+                {ICON_FA_ARROWS_UP_DOWN_LEFT_RIGHT, BuildingTool::Move, "Move blocks"},
                 {ICON_FA_SQUARE_PLUS, BuildingTool::PlaceBlock, "Add blocks"},
+                {ICON_FA_ERASER, BuildingTool::Erase, "Erase blocks"},
                 {ICON_FA_PAINTBRUSH, BuildingTool::PaintTexture, "Paint faces"},
                 {ICON_FA_ANCHOR, BuildingTool::Anchor, "Move anchor"},
                 {ICON_FA_OBJECT_GROUP, BuildingTool::ItemSet, "Place item set"},
             };
             tool_row(tools, ui.building_tool, ui);
-            brush_strip(ui);
             toolbar_divider();
             // The whole building, or one floor; the floor is also Add Block's locked level.
             ui.selected_building = std::min(ui.selected_building, project->buildings.size() - 1U);
@@ -416,7 +421,7 @@ void draw_toolbar_window(EditorProject* project, EditorUi& ui, Camera3D& camera,
                 ui.building_view_floor_only = !ui.building_view_floor_only;
                 project->building_floor_preview_dirty = true;
             }
-            if (ui.building_view_floor_only || (ui.building_level_locked && ui.building_tool == BuildingTool::PlaceBlock)) {
+            if (ui.building_view_floor_only || (ui.building_level_locked && (ui.building_tool == BuildingTool::PlaceBlock || ui.building_tool == BuildingTool::Erase))) {
                 ui.building_view_floor = std::clamp(ui.building_view_floor, 0, ui.building_view_floor_only ? max_floor : max_floor + 1);
                 ImGui::SameLine();
                 if (level_stepper("Floor", ui.building_view_floor, 0, ui.building_view_floor_only ? max_floor : max_floor + 1)) {
@@ -437,7 +442,18 @@ void draw_toolbar_window(EditorProject* project, EditorUi& ui, Camera3D& camera,
                 {ICON_FA_ARROW_POINTER, false, "Select block surfaces"},
                 {ICON_FA_PAINTBRUSH, true, "Paint faces with a texture slot"},
             };
-            if (tool_row(tools, ui.block_paint_faces, ui) && ui.block_paint_faces) ui.block_vertex_mode = false;
+            if (tool_row(tools, ui.block_paint_faces, ui) && ui.block_paint_faces) {
+                ui.block_vertex_mode = false;
+                ui.block_erase_faces = false;
+            }
+            ImGui::SameLine();
+            if (tool_button(ICON_FA_ERASER, ui.block_erase_faces, ui, "Erase faces: click a box side to remove it, or a patch to delete it")) {
+                ui.block_erase_faces = !ui.block_erase_faces;
+                if (ui.block_erase_faces) {
+                    ui.block_paint_faces = false;
+                    ui.block_vertex_mode = false;
+                }
+            }
             toolbar_divider();
             // New blocks come from Assets > New block; these add to the open block.
             if (tool_button(ICON_FA_CUBE, false, ui, "Add box: a solid box surface")) add_block_box(*project, ui);
@@ -452,7 +468,21 @@ void draw_toolbar_window(EditorProject* project, EditorUi& ui, Camera3D& camera,
         if (tool_button(ICON_FA_ROTATE_RIGHT, false, ui, "Redo", EditorAction::Redo)) undo_edit(*project, ui, status, true);
     }
     }
+    const auto toolbar_pos = ImGui::GetWindowPos();
+    const auto toolbar_size = ImGui::GetWindowSize();
     ImGui::End();
+    // The active tool's brush and level lock, in a small bar of their own under the
+    // toolbar, so the toolbar keeps the same width whichever tool is picked.
+    if (!open || project == nullptr || !has_brush_strip(ui)) return;
+    ImGui::SetNextWindowPos(ImVec2(toolbar_pos.x + toolbar_size.x * 0.5F, toolbar_pos.y + toolbar_size.y + 4.0F), ImGuiCond_Always, ImVec2(0.5F, 0.0F));
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(6.0F, 4.0F));
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowRounding, 6.0F);
+    if (ImGui::Begin("###ToolOptions", nullptr, ImGuiWindowFlags_NoTitleBar | ImGuiWindowFlags_AlwaysAutoResize | ImGuiWindowFlags_NoScrollbar |
+            ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoDocking | ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_NoFocusOnAppearing)) {
+        brush_strip(ui);
+    }
+    ImGui::End();
+    ImGui::PopStyleVar(2);
 }
 
 // The asset drawer: buildings in City and Building mode, pieces with the Piece tool.

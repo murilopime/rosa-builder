@@ -3932,6 +3932,44 @@ void rejects_archive_amplification_and_portal_overflow() {
     assert(model.version == 3 && pafta::rebuild_sbl_buildblock(model) == bytes);
 }
 
+// A turned placement: top and bottom piece faces read the texture slot `turns` places
+// before (the game moves the cell's slots), side faces keep theirs.
+void native_building_turn_moves_flat_piece_face_slots() {
+    pafta::SblBlockMesh mesh{};
+    mesh.width = 1;
+    mesh.height = 1;
+    mesh.depth = 1;
+    const auto face = [](std::uint32_t orientation, float y0, float y1) {
+        return pafta::SblBlockFace{2U, {{0.0F, y0, 0.0F}, {1.0F, y0, 0.0F}, {1.0F, y1, 1.0F}, {0.0F, y1, 1.0F}},
+            {{0.0F, 0.0F}, {1.0F, 0.0F}, {1.0F, 1.0F}, {0.0F, 1.0F}}, false, orientation};
+    };
+    mesh.faces.push_back(face(0x40000U, 0.5F, 0.5F));  // top
+    mesh.faces.push_back(face(0x60000U, 0.0F, 1.0F));  // side
+    pafta::SbbBuilding building{};
+    building.piece_names = {"piece"};
+    pafta::SbbCell cell{0, 0, 0, 0, {0U, 0x80000000U, 0U, 0U, 0U, 0U}, 0, true,
+        {pafta::SbbCellPayload{pafta::PayloadKind::Piece, 0x80000000U, 0U}}};
+    cell.shorts = {0, 0, 0, 0, 0, 0, 0, 0, 10, 11, 12, 13, 14, 15, 16, 17};
+    building.cells.push_back(cell);
+    assert(pafta::native_turn_changes_piece_textures(building));
+    const auto materials = [&](std::int32_t turns) {
+        std::vector<std::uint32_t> found;
+        for (const auto& tri : pafta::build_native_building_render_buffer(building, {pafta::NamedBlockMesh{"piece", mesh}}, {},
+                 std::nullopt, true, turns).triangles) found.push_back(tri.material);
+        std::ranges::sort(found);
+        found.erase(std::unique(found.begin(), found.end()), found.end());
+        return found;
+    };
+    assert((materials(0) == std::vector<std::uint32_t>{12}));
+    assert((materials(2) == std::vector<std::uint32_t>{12, 14}));
+
+    // An inside piece's slots 9-12 read the outside set, so varied outside slots count too.
+    building.cells[0].shorts = {0, 1, 2, 3, 4, 0, 0, 0, 10, 10, 10, 10, 10, 15, 16, 17};
+    assert(pafta::native_turn_changes_piece_textures(building));
+    building.cells[0].shorts = {0, 1, 1, 1, 1, 0, 0, 0, 10, 10, 10, 10, 10, 15, 16, 17};
+    assert(!pafta::native_turn_changes_piece_textures(building));
+}
+
 int main(int argc, char** argv) {
     if (argc != 1 && !(argc == 2 && std::string_view{argv[1]} == "--portable")) return 2;
     const bool with_fixtures = argc == 1;
@@ -3956,6 +3994,7 @@ int main(int argc, char** argv) {
     if (with_fixtures) writes_sbl_blocks_losslessly();
     build_sbb_scene_recenters_cells_with_native_anchor();
     native_building_rendering_includes_interior_piece_words();
+    native_building_turn_moves_flat_piece_face_slots();
     native_building_tool_preview_generates_floor_faces_from_floor_cell_key();
     native_building_tool_preview_generates_ceiling_from_floor_cell_key();
     native_building_tool_preview_emits_only_exposed_solid_top_faces();

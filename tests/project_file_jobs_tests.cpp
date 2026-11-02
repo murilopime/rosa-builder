@@ -133,6 +133,15 @@ void test_archive_save_snapshot_and_failure(const std::filesystem::path& root) {
     require(!workspace.dirty && parse_csx_file(root / "test.csx").entries[0].payload == std::vector<std::uint8_t>{3, 4},
         "archive save did not mark its unchanged source clean");
 
+    workspace.archive.entries.push_back({0, CsxEntryKind::Unknown, 0, 0, 0, "kept", {5}});
+    workspace.dirty = true;
+    const std::vector<bool> drop{true, false};
+    require(save_archive_workspace(workspace, &drop), "stripped archive save did not start");
+    finish_archive_jobs(workspace);
+    const auto stripped = parse_csx_file(root / "test.stripped.csx");
+    require(stripped.entries.size() == 1 && stripped.entries[0].name == "kept" && workspace.dirty &&
+        workspace.archive.entries.size() == 2, "stripped archive kept dropped entries or changed the workspace");
+
     std::filesystem::remove(root / "test.csx");
     std::filesystem::create_directory(root / "test.csx");
     workspace.dirty = true;

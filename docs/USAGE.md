@@ -23,6 +23,8 @@ Loading an older file does not mean Save preserves its original format. Older ci
 1. Make a copy of the map folder you want to edit.
 2. Start Pafta. In the browser, open the editor's web page.
 3. Choose File -> Open map folder and select the copied folder, or drag the folder onto the editor. In the browser, you can also use the Open map folder button.
+
+To start from nothing, use File -> New map (desktop only). It writes an empty `city2.sbc` into a new folder and opens it. It can copy the open map's blocks, buildings, buildblocks, textures and `test.csx`. Round terrain names the folder `round`, because the game only uses that terrain for a folder with that name.
 4. Choose whether the archive or loose files should win when both contain the same asset. Then wait for loading to finish. The map opens in the City view. Check any loading errors before editing; a building or block that failed to load can disable Save.
 
 Select the whole map folder, not an individual file. Pafta reads `city2.sbc`, loose assets in `building/`, `block/`, and `buildblock/`, and assets inside `.csx` archives. The Building editor also lists `.sis` item sets in `itemset/`, either inside the map folder or next to it. If the folder contains a single `.sbc` file with a different name, Pafta opens it, but Save still writes `city2.sbc`.
@@ -96,8 +98,10 @@ Esc ends a road, or cancels a junction or gizmo drag.
 
 ### Building tools
 
-- Select picks a block.
-- Add block fills the cell next to it.
+- Select picks a block. Shift+click adds a block or takes it out of the selection, and dragging a box selects every block inside it. Delete removes every selected block, and the arrow keys move them.
+- Move selects like Select; drag an arrow to move the selection a whole cell at a time. Esc puts it back.
+- Add block fills the cell next to it. R turns the piece about to be placed (Shift+R the other way).
+- Erase empties the blocks you click or drag over, with the same brushes as Add block.
 - Paint applies the chosen material, or with Wall type, a wall type to one side of a block.
 - Anchor moves the building's anchor point.
 - Item set places or clears an item set on the block you click.
@@ -108,11 +112,15 @@ An interior piece replaces the block's room, as it does in the game: that block 
 
 To use an item set, first add its `.sis` name to the building in Properties, then pick a rotation. Placed sets show their items from `item/*.it3` without textures. A set with no item meshes shows as a yellow diamond. Save writes the set names and positions into the building data in `test.csx`. It does not copy the `.sis` or `.it3` files.
 
+Duplicate this floor (selected block in Properties, or the right-click menu) copies the block's floor above itself and moves the floors above up one. A filled block can't go in the last X or Z row of the 64-cell grid: the game drops that row when it turns a building, so Add block, Move and grid growth refuse it. A building that already has blocks there shows a warning with a Fix button: it moves the building one row inward and keeps it in place in the city, or, when the first row is used too, selects those blocks to move or delete.
+
+The Buildings view shows pieces with the textures the game gives them at the building's first placement on the map, so painting a turned building writes the slot the game reads. A building placed at several turns can look different at each one.
+
 The floor control shows one floor or the whole building. A room's Floor setting (in Add block and on the selected block) leaves out its floor, which also removes the ceiling of the room below, so stacked rooms join into one tall room. editor.exe always writes a floor.
 
 The Buildblock window (Ctrl+L) draws each face as the game builds it: grey wall around the opening, glass windows, and beams. The opening (blue edge) is the one hole in the wall. Windows are glass panes inside it, so glass outside the opening is hidden by the wall; the editor outlines that part in red and offers Grow opening to fit. From far away the game shows the whole opening as reflective glass. Doorway turns a face into an Interior opening from the floor with no glass, which is how the shipped buildblocks make doors. The game never reads door records, so old ones show as purple markers you can delete. Drag items and corners on the square canvas; right-click to add, copy, or delete. Exterior and Interior set the face's portal type, as the same buttons do in editor.exe. A new buildblock starts with face 1 as a window, face 2 as a doorway, and the other faces as plain walls.
 
-Block mode's toolbar has Select, Add box, Add patch and Paint faces; Assets -> New block makes a new block. A patch with Stored UVs shows its UVs over its slot texture in Properties: drag a point to move it, or empty space to move them all. Paint chooses a texture slot from 0 to 7 for authored patches and boxes; the preview's slot textures show how a placed piece will look. Assets lists meshes and textures, with Import and New block actions. Export .sbl writes the selected block as a loose SBL file.
+Block mode's toolbar has Select, Paint faces, Erase faces, Add box and Add patch; Assets -> New block makes a new block. Erase turns off the box side you click, or deletes the patch you click; turn sides back on under Box -> Sides. A patch with Stored UVs shows its UVs over its slot texture in Properties: drag a point to move it, or empty space to move them all. Paint chooses a texture slot from 0 to 7 for authored patches and boxes; the preview's slot textures show how a placed piece will look. Assets lists meshes and textures, with Import and New block actions. Export .sbl writes the selected block as a loose SBL file.
 
 The Piece tool's Assets panel lists the map's presets or all meshes, including imported SBL meshes and the solid cube. Choose a mesh and its slot textures, then stamp it into the city.
 
@@ -120,11 +128,13 @@ A piece is a mesh with eight slot textures. The map's presets are stored in `cit
 
 The Block toolbar shows the paint slot's texture name and thumbnail. Assets -> Textures changes its preview texture. SBL faces store slot numbers; the building cell or city piece chooses the actual textures when placing that block. Switching block assets cancels an unfinished transform before new patches or boxes are added.
 
-In Block mode, drag the arrows to move the selected patch or box, the white cubes to resize a box, and the orange dots to move patch points. G, S, and R move, scale, and rotate; X, Y, or Z locks an axis; a click or Enter keeps the change and Esc cancels it.
+In Block mode, drag the arrows to move the selected patch or box, the white cubes to resize a box, and the orange dots to move patch points. Shift+click or a dragged box selects several surfaces. G, S, and R move, scale, and rotate; X, Y, or Z locks an axis; a click or Enter keeps the change and Esc cancels it. Snap sets the step for G, the arrows and the arrow keys, Turn sets R's step, and Snap to can put a moved point on another point or edge. Normals draws a short line out of each face.
+
+In point mode (Tab), pick 3 or 4 points and click + Face under Surfaces. The 4 corners of a box side that is off turn that side back on; other points become a new flat patch in the first point's texture slot. Flip turns a patch round if it faces the wrong way.
 
 Preferences -> Rendering -> Terrain detail chooses how the ground is meshed. Like the game (the default) samples the ground near the camera every unit and gets coarser at 512, 768, 1024, 1536, 2048 and 3072 units, as the game does, so hills meet buildings the way they do in the game. Fixed builds one mesh with detail only near the city's centre, which is lighter. Detail distance scales those distances, and Finest step sets the nearest sample spacing.
 
-View -> Interiors chooses when buildings show their rooms: never, up close like the game, or only for the selected buildings. The Block and Buildblock editors show the fields of the selected record. Windows -> Map image opens a top-down view of the map. File -> CSX archive lists the map's assets and refreshes itself as you edit. It has a filter, Shift and Ctrl selection, hover previews, and Extract all, and it writes `test.csx`, the only archive name the game reads. To add a building, block, or texture to the map, use Assets -> Import into map (or Import into map in the archive window); it shows up in Assets right away and is saved with the map. Add to archive only changes the archive workspace, not the map. Files that fail to load or import are listed in Windows -> Load problems, with Try auto-fixing where a fix is known.
+View -> Interiors chooses when buildings show their rooms: never, up close like the game, or only for the selected buildings. The Block and Buildblock editors show the fields of the selected record. Windows -> Map image opens a top-down view of the map. File -> CSX archive lists the map's assets and refreshes itself as you edit. It has a filter, Shift and Ctrl selection, hover previews, and Extract all, and it writes `test.csx`, the only archive name the game reads. To add a building, block, or texture to the map, use Assets -> Import into map (or Import into map in the archive window); it shows up in Assets right away and is saved with the map. Add to archive only changes the archive workspace, not the map. The archive window marks entries the open map never uses: buildings it doesn't place, blocks and textures nothing names, and entry types the game never reads. Type "unused" in the filter to list them. Remove unused takes them out of the workspace. Write test.stripped.csx writes a copy without them and leaves the workspace alone; the footer shows its size. Rename the copy to `test.csx` for the game to load it, and test it in game first. Files that fail to load or import are listed in Windows -> Load problems, with Try auto-fixing where a fix is known.
 
 ### Time of day
 

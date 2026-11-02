@@ -35,10 +35,12 @@ void test_building_grid_expansion() {
         require(building == original, "rejected grid expansion changed the building");
     }
 
-    building.cells[0].x = building.cells[0].y = building.cells[0].z = 62;
+    // A filled cell may reach floor 63, but X and Z stop at max_filled_sbb_xz.
+    building.cells[0].x = building.cells[0].z = pafta::max_filled_sbb_xz - 1U;
+    building.cells[0].y = 62;
     const auto coordinate = pafta::shift_sbb_grid_for_cell(building, -1, -1, -1);
     require(coordinate == std::array<std::uint32_t, 3>{0, 0, 0}, "negative expansion did not return the shifted target");
-    require(building.cells[0].x == 63 && building.cells[0].y == 63 && building.cells[0].z == 63,
+    require(building.cells[0].x == pafta::max_filled_sbb_xz && building.cells[0].y == 63 && building.cells[0].z == pafta::max_filled_sbb_xz,
         "supported expansion did not move the existing cell");
     require(building.anchor_x == 5 && building.anchor_y == 5 && building.anchor_z == 5,
         "supported expansion did not preserve the anchor-relative cell position");
@@ -93,12 +95,75 @@ void test_brush_shapes() {
 
 } // namespace
 
+void test_building_cell_edits() {
+    const auto filled = [](std::uint32_t x, std::uint32_t y, std::uint32_t z, std::uint32_t word) {
+        pafta::SbbCell cell{};
+        cell.x = x; cell.y = y; cell.z = z;
+        cell.occupied = true;
+        cell.words[0] = word;
+        return cell;
+    };
+    pafta::SbbBuilding building;
+    building.cells = {filled(0, 0, 0, 1), filled(1, 0, 0, 2), filled(0, 1, 0, 3)};
+    for (std::size_t i = 0; i < building.cells.size(); ++i) building.cells[i].index = i;
+    building.anchor_y = 1;
+
+    // Into a cell that is also moving: fine. Into a still one: refused, unchanged.
+    auto moved = pafta::move_sbb_cells(building, {0, 1}, {1, 0, 0});
+    require(moved && building.cells[(*moved)[0]].x == 1 && building.cells[(*moved)[0]].words[0] == 1 &&
+        building.cells[(*moved)[1]].x == 2 && !building.cells[0].occupied, "moving two cells along a row failed");
+    const auto before = building;
+    require(!pafta::move_sbb_cells(building, {(*moved)[0]}, {-1, 1, 0}) && building == before,
+        "a move onto a filled cell was not refused");
+    // Below the grid: everything shifts so the moved cell lands at 0.
+    moved = pafta::move_sbb_cells(building, {(*moved)[0]}, {-2, 0, 0});
+    require(moved && building.cells[(*moved)[0]].x == 0 && building.anchor_x == 1, "a move past the grid edge did not grow it");
+    // The last X/Z row stays empty (the game drops it when turning), for moves and growth.
+    const auto edge = building;
+    require(!pafta::move_sbb_cells(building, {(*moved)[0]}, {static_cast<std::int32_t>(pafta::max_filled_sbb_xz) + 1, 0, 0}) &&
+        building == edge, "a move into the last X row was not refused");
+    pafta::SbbBuilding wide;
+    wide.cells = {filled(pafta::max_filled_sbb_xz, 0, 0, 1)};
+    require(!pafta::shift_sbb_grid_for_cell(wide, -1, 0, 0) && wide.cells[0].x == pafta::max_filled_sbb_xz,
+        "growing the grid pushed a filled cell into the last X row");
+    // Fixing the edge pulls filled cells one row in with the anchor; with no room it refuses.
+    wide.anchor_x = 5;
+    wide.cells = {filled(pafta::max_filled_sbb_xz + 1U, 0, 5, 1), filled(1, 0, pafta::max_filled_sbb_xz + 1U, 2)};
+    wide.cells[1].index = 1;
+    wide.anchor_z = 3;
+    const auto word_in = [](const pafta::SbbBuilding& b, std::uint32_t x, std::uint32_t z) {
+        for (const auto& c : b.cells) if (c.x == x && c.y == 0 && c.z == z && c.occupied) return c.words[0];
+        return 0U;
+    };
+    require(pafta::pull_sbb_edge_inward(wide) && wide.anchor_x == 4 && wide.anchor_z == 2 &&
+        word_in(wide, pafta::max_filled_sbb_xz, 4) == 1 && word_in(wide, 0, pafta::max_filled_sbb_xz) == 2,
+        "the edge fix did not pull the cells in");
+    pafta::SbbBuilding full;
+    full.anchor_x = 5;
+    full.cells = {filled(0, 0, 0, 1), filled(pafta::max_filled_sbb_xz + 1U, 0, 0, 2)};
+    full.cells[1].index = 1;
+    const auto full_before = full;
+    require(!pafta::pull_sbb_edge_inward(full) && full == full_before, "the edge fix shifted a building with no room");
+
+    // Duplicate level 0: level 1 moves to 2, level 0's cells copy to 1, the anchor rises.
+    pafta::SbbBuilding tower;
+    tower.cells = {filled(0, 0, 0, 7), filled(0, 1, 0, 8)};
+    tower.anchor_y = 1;
+    require(pafta::duplicate_sbb_level(tower, 0), "duplicating a level failed");
+    const auto word_at = [&](std::uint32_t y) {
+        for (const auto& c : tower.cells) if (c.y == y && c.occupied) return c.words[0];
+        return 0U;
+    };
+    require(word_at(0) == 7 && word_at(1) == 7 && word_at(2) == 8 && tower.anchor_y == 2, "the duplicated level is wrong");
+}
+
 int main() {
     try {
         test_building_grid_expansion();
         test_control_presets();
         test_locked_placement_plane();
         test_brush_shapes();
+        test_building_cell_edits();
         std::cout << "Editor state tests passed\n";
         return 0;
     } catch (const std::exception& error) {

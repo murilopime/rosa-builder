@@ -41,7 +41,7 @@ Requirements:
 
 CMake downloads dependencies automatically through `FetchContent` when you first configure a Git checkout.
 
-- [raylib](https://github.com/raysan5/raylib) 5.5: graphics and windowing.
+- [raylib](https://github.com/raysan5/raylib) 6.2: graphics and windowing.
 - [Dear ImGui](https://github.com/ocornut/imgui) and [rlImGui](https://github.com/raylib-extras/rlImGui): UI and its raylib integration, pinned to commits in `CMakeLists.txt`.
 - [tinygltf](https://github.com/syoyo/tinygltf) 2.9.3: desktop glTF export.
 - [Native File Dialog Extended](https://github.com/btzy/nativefiledialog-extended) 1.3.0: desktop file dialogs.
