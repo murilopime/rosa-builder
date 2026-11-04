@@ -3809,7 +3809,7 @@ std::int32_t placement_texture_turns(EditorProject& project, std::size_t asset_i
 }
 
 std::size_t building_near_key(std::size_t asset_index, std::int32_t turns) {
-    return asset_index | (static_cast<std::size_t>(turns & 3) << 40U);
+    return asset_index | (static_cast<std::size_t>(turns & 3) << kNearKeyTurnsShift);
 }
 
 // Worker side of a near building: the mesh plus the room volume it casts.

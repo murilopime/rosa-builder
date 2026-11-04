@@ -17,6 +17,7 @@
 #include <deque>
 #include <filesystem>
 #include <future>
+#include <limits>
 #include <memory>
 #include <mutex>
 #include <optional>
@@ -1471,8 +1472,12 @@ inline constexpr float kNearLodDistance = 192.0F;
 std::int32_t placement_texture_turns(EditorProject& project, std::size_t asset_index, const SbcBuilding& placement);
 // Near meshes are kept by template and turns.
 std::size_t building_near_key(std::size_t asset_index, std::int32_t turns);
-// Set in a near_lod_placements key when it names a placement override, not a template.
-inline constexpr std::size_t kOverrideNearKeyFlag = std::size_t{1} << 62U;
+// Near keys keep their flag and turn bits at the top of std::size_t, so the browser's
+// 32-bit size_t works too. The flag is set when a near_lod_placements key names a
+// placement override, not a template.
+inline constexpr unsigned kNearKeyBits = std::numeric_limits<std::size_t>::digits;
+inline constexpr std::size_t kOverrideNearKeyFlag = std::size_t{1} << (kNearKeyBits - 2U);
+inline constexpr unsigned kNearKeyTurnsShift = kNearKeyBits - 4U;
 const GpuMesh* building_near_mesh(EditorProject& project, std::size_t asset_index, int& build_budget, std::int32_t turns = 0);
 // Drops near meshes that haven't been used for a few seconds.
 void evict_building_near_models(EditorProject& project);
