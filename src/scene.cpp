@@ -1946,7 +1946,9 @@ std::vector<PlacementOverrideRenderBuffer> build_placement_override_render_buffe
         }
         auto buffer = build_city_building_full_render_buffer(building, blocks, templates, BuildingLod::Far);
         bake_shadow_volume(buffer);
-        built.push_back({i, std::move(buffer), later_count, dropped_count});
+        const auto turns = native_turn_changes_piece_textures(*source) ? map.buildings[i].rotation & 3 : 0;
+        auto near_buffer = build_city_building_full_render_buffer(building, blocks, templates, BuildingLod::Near, turns);
+        built.push_back({i, std::move(buffer), later_count, dropped_count, std::move(near_buffer)});
     }
     return built;
 }

@@ -990,10 +990,6 @@ void draw_city_building_models_full_detail(EditorProject& project, const Camera3
             !visible_in_viewport(project.buildings[asset_index].data, placement)) {
             continue;
         }
-        if (const auto found = project.placement_override_models.find(placement_index); found != project.placement_override_models.end()) {
-            overridden.push_back({&found->second.mesh, city_placement_matrix(placement)});
-            continue;
-        }
         // The game's near view (_render_buildsectorlist): within kNearLodDistance, the
         // rooms, open doorways, and glass replace the reflective shell. With
         // "selected buildings only", the selection decides instead of the distance. Near meshes are
@@ -1005,9 +1001,24 @@ void draw_city_building_models_full_detail(EditorProject& project, const Camera3
         // has the inside pieces, so those placements use it at any distance.
         // ponytail: no reflective shell for them far away; add turned far meshes if that shows.
         const auto turns = placement_texture_turns(project, asset_index, placement);
-        if ((g_render_settings.near_lod && near) || turns != 0) {
-            if (const auto* near = building_near_mesh(project, asset_index, near_builds_left, turns)) {
-                near_by_asset[near].push_back(city_placement_matrix(placement));
+        const bool use_near = (g_render_settings.near_lod && near) || turns != 0;
+        // A placement that a later one overlaps has its own models, without the hidden
+        // cells, built with its near view; the template's meshes would show those cells.
+        if (const auto found = project.placement_override_models.find(placement_index); found != project.placement_override_models.end()) {
+            if (use_near) {
+                if (const auto near_found = project.placement_override_near_models.find(placement_index);
+                    near_found != project.placement_override_near_models.end()) {
+                    near_by_asset[&near_found->second.mesh].push_back(city_placement_matrix(placement));
+                    near_lod_placements().push_back({placement_index | kOverrideNearKeyFlag, city_placement_matrix(placement)});
+                    continue;
+                }
+            }
+            overridden.push_back({&found->second.mesh, city_placement_matrix(placement)});
+            continue;
+        }
+        if (use_near) {
+            if (const auto* near_mesh = building_near_mesh(project, asset_index, near_builds_left, turns)) {
+                near_by_asset[near_mesh].push_back(city_placement_matrix(placement));
                 near_lod_placements().push_back({building_near_key(asset_index, turns), city_placement_matrix(placement)});
                 continue;
             }

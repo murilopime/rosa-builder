@@ -3812,6 +3812,40 @@ std::size_t building_near_key(std::size_t asset_index, std::int32_t turns) {
     return asset_index | (static_cast<std::size_t>(turns & 3) << 40U);
 }
 
+// Worker side of a near building: the mesh plus the room volume it casts.
+EditorProject::NearBuildingBuffers prepare_near_building_buffers(const BuildingRenderBuffer& buffer) {
+    BuildingRenderBuffer rooms;
+    rooms.vertices = buffer.vertices;
+    for (auto triangle : buffer.triangles) {
+        if (!triangle.interior || triangle.city_window_surface) continue;
+        triangle.interior = false;
+        rooms.triangles.push_back(triangle);
+    }
+    EditorProject::NearBuildingBuffers built;
+    built.mesh = prepare_gpu_mesh(buffer, false);
+    if (!rooms.triangles.empty()) {
+        bake_shadow_volume(rooms);
+        built.room_shadow_vertices = pack_shadow_vertices(rooms.shadow_vertices);
+        built.room_shadow_indices = std::move(rooms.shadow_indices);
+    }
+    return built;
+}
+
+EditorProject::NearBuildingModel upload_near_building_model(
+    EditorProject& project, const SbbBuilding& building, EditorProject::NearBuildingBuffers& built, unsigned int far_vao) {
+    EditorProject::NearBuildingModel model;
+    model.mesh = upload_prepared_gpu_mesh(built.mesh, [&](GpuMeshPart& part) {
+        describe_textured_part(part,
+            texture_for_material(project, building, part.material_id),
+            material_texture_for_material(project, building, part.material_id));
+    });
+    model.room_shadow_volume = upload_shadow_volume(built.room_shadow_vertices, built.room_shadow_indices);
+    if (!model.room_shadow_volume.empty()) model.room_shadow_volume.parts.push_back({0U, model.room_shadow_volume.index_count});
+    model.last_used = GetTime();
+    model.far_vao = far_vao;
+    return model;
+}
+
 const GpuMesh* building_near_mesh(EditorProject& project, std::size_t asset_index, int& build_budget, std::int32_t turns) {
     if (asset_index >= project.buildings.size() || asset_index >= project.building_gpu_models.size()) return nullptr;
     const auto far_vao = project.building_gpu_models[asset_index].mesh.vao;
@@ -3831,17 +3865,7 @@ const GpuMesh* building_near_mesh(EditorProject& project, std::size_t asset_inde
         project.building_near_jobs.erase(job);
         // An edit replaced the shell while this was building; start again below.
         if (!stale) {
-            const auto& building = project.buildings[asset_index].data;
-            EditorProject::NearBuildingModel model;
-            model.mesh = upload_prepared_gpu_mesh(built.mesh, [&](GpuMeshPart& part) {
-                describe_textured_part(part,
-                    texture_for_material(project, building, part.material_id),
-                    material_texture_for_material(project, building, part.material_id));
-            });
-            model.room_shadow_volume = upload_shadow_volume(built.room_shadow_vertices, built.room_shadow_indices);
-            if (!model.room_shadow_volume.empty()) model.room_shadow_volume.parts.push_back({0U, model.room_shadow_volume.index_count});
-            model.last_used = GetTime();
-            model.far_vao = far_vao;
+            auto model = upload_near_building_model(project, project.buildings[asset_index].data, built, far_vao);
             free_in_background(std::move(built));
             return &project.building_near_models.insert_or_assign(key, std::move(model)).first->second.mesh;
         }
@@ -3856,22 +3880,8 @@ const GpuMesh* building_near_mesh(EditorProject& project, std::size_t asset_inde
 #endif
         [building = project.buildings[asset_index].data, turns, blocks = shared_block_meshes(project), templates = shared_buildblock_templates(project)] {
             PAFTA_PROFILE_THREAD("Near building build");
-            auto buffer = build_city_building_full_render_buffer(building, *blocks, *templates, BuildingLod::Near, turns);
-            BuildingRenderBuffer rooms;
-            rooms.vertices = buffer.vertices;
-            for (auto triangle : buffer.triangles) {
-                if (!triangle.interior || triangle.city_window_surface) continue;
-                triangle.interior = false;
-                rooms.triangles.push_back(triangle);
-            }
-            EditorProject::NearBuildingBuffers built;
-            built.mesh = prepare_gpu_mesh(buffer, false);
-            if (!rooms.triangles.empty()) {
-                bake_shadow_volume(rooms);
-                built.room_shadow_vertices = pack_shadow_vertices(rooms.shadow_vertices);
-                built.room_shadow_indices = std::move(rooms.shadow_indices);
-            }
-            return built;
+            return prepare_near_building_buffers(
+                build_city_building_full_render_buffer(building, *blocks, *templates, BuildingLod::Near, turns));
         })};
     return nullptr;
 }
@@ -3884,6 +3894,7 @@ void evict_building_near_models(EditorProject& project) {
 void refresh_placement_override_models(EditorProject& project) {
     if (!project.city) {
         project.placement_override_models.clear();
+        project.placement_override_near_models.clear();
         project.placement_override_uploads.clear();
         project.placement_override_upload_cursor = 0;
         if (project.placement_override_build_future &&
@@ -3922,6 +3933,7 @@ void refresh_placement_override_models(EditorProject& project) {
         // Placement indices and template geometry can change during a gesture.
         // Never draw an override prepared for an earlier arrangement.
         project.placement_override_models.clear();
+        project.placement_override_near_models.clear();
         project.placement_override_uploads.clear();
         project.placement_override_upload_cursor = 0;
     }
@@ -3967,8 +3979,10 @@ void refresh_placement_override_models(EditorProject& project) {
                 for (auto& built : build_placement_override_render_buffers(map, buildings, *blocks, *templates, dropped)) {
                     auto mesh = prepare_gpu_mesh(built.buffer, false);
                     auto shadow = prepare_shadow_volume(built.buffer, false);
+                    auto near = prepare_near_building_buffers(built.near_buffer);
                     built.buffer = {};
-                    prepared.push_back({std::move(built), std::move(mesh), std::move(shadow)});
+                    built.near_buffer = {};
+                    prepared.push_back({std::move(built), std::move(mesh), std::move(shadow), std::move(near)});
                 }
                 return prepared;
             });
@@ -3983,6 +3997,8 @@ void refresh_placement_override_models(EditorProject& project) {
     if (!asset_index) throw std::runtime_error("Placement override lost its building asset before upload");
     project.placement_override_models.emplace(i,
         upload_building_render_model(prepared.mesh, prepared.shadow, project.buildings[*asset_index].data, project));
+    project.placement_override_near_models.emplace(i,
+        upload_near_building_model(project, project.buildings[*asset_index].data, prepared.near, 0U));
     const auto& p = project.city->data.buildings[i];
     append_render_log(project, "placement " + std::to_string(i) + " " + p.name + " at " + std::to_string(p.x) + "," +
         std::to_string(p.y) + "," + std::to_string(p.z) + ": " + std::to_string(built.overwritten_cells) +
@@ -4126,8 +4142,10 @@ void draw_city_shadow_volumes(EditorProject& project, const Camera3D& camera, fl
     std::unordered_map<std::size_t, std::vector<Matrix>> rooms_by_asset;
     for (const auto& [asset_index, transform] : near_lod_placements()) rooms_by_asset[asset_index].push_back(transform);
     set_shadow_volume_light(light, Vector3Scale(light, -32.0F));
-    for (const auto& [asset_index, transforms] : rooms_by_asset) {
-        if (const auto found = project.building_near_models.find(asset_index); found != project.building_near_models.end()) {
+    for (const auto& [key, transforms] : rooms_by_asset) {
+        const bool override_key = (key & kOverrideNearKeyFlag) != 0U;
+        auto& models = override_key ? project.placement_override_near_models : project.building_near_models;
+        if (const auto found = models.find(key & ~kOverrideNearKeyFlag); found != models.end()) {
             draw_gpu_mesh_instances(found->second.room_shadow_volume, transforms, GpuSurface::ShadowVolume);
         }
     }

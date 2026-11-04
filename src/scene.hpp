@@ -554,6 +554,9 @@ struct PlacementOverrideRenderBuffer {
     BuildingRenderBuffer buffer;
     std::size_t overwritten_cells{};
     std::size_t dropped_cells{};
+    // The same placement's near view (rooms and glass, no shell faces the game skips
+    // up close), built from the same visible cells and turned the way the placement is.
+    BuildingRenderBuffer near_buffer;
 };
 // CPU work only. The caller owns the snapshot and publishes buffers only when its
 // input revision still matches the live project.

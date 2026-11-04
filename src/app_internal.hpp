@@ -553,6 +553,9 @@ struct EditorProject {
         unsigned int far_vao{};
     };
     std::unordered_map<std::size_t, NearBuildingModel> building_near_models;
+    // The near view of each overridden placement, keyed by placement index. An override
+    // replaces the template's model, so the template's near mesh would show the hidden cells.
+    std::unordered_map<std::size_t, NearBuildingModel> placement_override_near_models;
     // Near meshes and room volumes are built on a worker (baking took over 100 ms for a
     // skyscraper). The main thread only uploads the result.
     struct NearBuildingBuffers {
@@ -574,6 +577,7 @@ struct EditorProject {
         PlacementOverrideRenderBuffer built;
         PreparedGpuMesh mesh;
         PreparedShadowVolume shadow;
+        NearBuildingBuffers near;
     };
     std::optional<std::future<std::vector<PreparedPlacementOverride>>> placement_override_build_future;
     std::vector<PreparedPlacementOverride> placement_override_uploads;
@@ -1467,6 +1471,8 @@ inline constexpr float kNearLodDistance = 192.0F;
 std::int32_t placement_texture_turns(EditorProject& project, std::size_t asset_index, const SbcBuilding& placement);
 // Near meshes are kept by template and turns.
 std::size_t building_near_key(std::size_t asset_index, std::int32_t turns);
+// Set in a near_lod_placements key when it names a placement override, not a template.
+inline constexpr std::size_t kOverrideNearKeyFlag = std::size_t{1} << 62U;
 const GpuMesh* building_near_mesh(EditorProject& project, std::size_t asset_index, int& build_budget, std::int32_t turns = 0);
 // Drops near meshes that haven't been used for a few seconds.
 void evict_building_near_models(EditorProject& project);
