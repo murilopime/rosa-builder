@@ -581,7 +581,7 @@ void draw_building_inspector(EditorProject& project, EditorUi& ui, std::string& 
         }
     }
     // Run after the panel stops using `cell`: duplicating can grow building.cells.
-    std::optional<std::uint32_t> duplicate_level;
+    std::optional<std::uint32_t> duplicate_level, delete_level, raise_level, lower_level;
     if (!occupied.empty()) {
         auto& cell = building.cells[occupied[std::min(ui.selected_building_cell, occupied.size() - 1U)]];
         if (ImGui::CollapsingHeader("Selected block", ImGuiTreeNodeFlags_DefaultOpen)) {
@@ -592,6 +592,15 @@ void draw_building_inspector(EditorProject& project, EditorUi& ui, std::string& 
             }
             if (ImGui::Button(ICON_FA_CLONE " Duplicate this floor")) duplicate_level = cell.y;
             if (ImGui::IsItemHovered()) ImGui::SetTooltip("Copies floor %u above itself; the floors above move up one.", cell.y);
+            if (sbb_is_alpha24(building.version)) {
+                if (ImGui::Button(ICON_FA_ARROW_UP " Floor up")) raise_level = cell.y;
+                if (ImGui::IsItemHovered()) ImGui::SetTooltip("Swaps floor %u with the one above.", cell.y);
+                ImGui::SameLine();
+                if (ImGui::Button(ICON_FA_ARROW_DOWN " Floor down")) lower_level = cell.y;
+                if (ImGui::IsItemHovered()) ImGui::SetTooltip("Swaps floor %u with the one below.", cell.y);
+                if (ImGui::Button(ICON_FA_TRASH " Delete this floor")) delete_level = cell.y;
+                if (ImGui::IsItemHovered()) ImGui::SetTooltip("Removes floor %u; the floors above move down one. Ctrl+Z brings it back.", cell.y);
+            }
             if (cell.interior_block() == 0xffffU) {
                 bool floor = (cell.placed_flag() & 1U) != 0U;
                 if (ImGui::Checkbox("Room floor", &floor)) {
@@ -624,6 +633,9 @@ void draw_building_inspector(EditorProject& project, EditorUi& ui, std::string& 
         }
     }
     if (duplicate_level) duplicate_building_floor(project, ui, *duplicate_level, status);
+    else if (delete_level) delete_building_floor(project, ui, *delete_level, status);
+    else if (raise_level) move_building_floor(project, ui, *raise_level, true, status);
+    else if (lower_level) move_building_floor(project, ui, *lower_level, false, status);
     if (fix_edge) fix_building_edge(project, ui, status);
 
     if (ui.building_tool == BuildingTool::PlaceBlock) draw_block_tool_panel(project, ui);

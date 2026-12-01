@@ -162,6 +162,56 @@ void test_walls() {
     require(*building_wall(b, 0, 0, 0, 1) == 1 && *building_wall(b, 1, 0, 0, 0) == 0 && *building_wall(b, 1, 0, 0, 1) == 0 &&
         *building_wall(b, 1, 0, 0, 2) == 0, "walls around an erased block");
     (void)rebuild_sbb_alpha24(b, {});
+
+    // Deleting, and moving: the walls of a block go with it, and the rest are made again.
+    require(fill_building_cell(project, ui, {1, 0, 0}, status).has_value(), "place again");
+    delete_building_cell(b, static_cast<std::size_t>(building_cell_at(b, 1, 0, 0) - b.cells.data()));
+    require(*building_wall(b, 0, 0, 0, 1) == 1 && *building_wall(b, 1, 0, 0, 1) == 0, "walls around a deleted block");
+    require(fill_building_cell(project, ui, {1, 0, 0}, status).has_value(), "place before moving");
+    *building_wall(b, 1, 0, 0, 2) = 12;
+    const auto select = [&](std::uint32_t x, std::uint32_t z) {
+        const auto index = static_cast<std::size_t>(building_cell_at(b, x, 0, z) - b.cells.data());
+        const auto occupied = occupied_cell_indices(b);
+        ui.selected_building_cell = static_cast<std::size_t>(std::ranges::find(occupied, index) - occupied.begin());
+        ui.building_selection.clear();
+    };
+    select(1, 0);
+    move_selected_building_cells(project, ui, {2, 0, 0}, status);
+    require(*building_wall(b, 3, 0, 0, 2) == 12 && *building_wall(b, 3, 0, 0, 3) == 1 && *building_wall(b, 3, 0, 0, 1) == 1 &&
+        *building_wall(b, 0, 0, 0, 1) == 1 && *building_wall(b, 1, 0, 0, 1) == 0 && *building_wall(b, 1, 0, 0, 2) == 0, "walls of a moved block");
+    move_selected_building_cells(project, ui, {-2, 0, 0}, status);
+    require(*building_wall(b, 0, 0, 0, 1) == 0 && *building_wall(b, 1, 0, 0, 2) == 12 && *building_wall(b, 3, 0, 0, 1) == 0 &&
+        *building_wall(b, 0, 0, 0, 0) == 9, "walls of a block moved back");
+    *building_wall(b, 0, 0, 0, 1) = 10; // A doorway between two blocks that move together stays.
+    select(0, 0);
+    ui.building_selection = {static_cast<std::size_t>(building_cell_at(b, 1, 0, 0) - b.cells.data())};
+    move_selected_building_cells(project, ui, {1, 0, 2}, status);
+    require(*building_wall(b, 1, 0, 2, 1) == 10 && *building_wall(b, 1, 0, 2, 0) == 9 && *building_wall(b, 2, 0, 2, 2) == 12 &&
+        *building_wall(b, 0, 0, 0, 1) == 0 && *building_wall(b, 0, 0, 0, 0) == 0, "walls of blocks moved together");
+    move_selected_building_cells(project, ui, {-9, 0, 0}, status);
+    require(b.anchor_x == 0 && building_cell_at(b, 1, 0, 2)->exterior_block() != 0U, "moved past the corner");
+
+    // Floors: copy, swap, delete.
+    b.alpha24_areas[0] = {0, 1, 0, 1, 1, 1};
+    const auto floor_walls = [&](std::uint32_t y) {
+        std::array<std::uint32_t, 4> out{};
+        for (int side = 0; side < 4; ++side) out[static_cast<std::size_t>(side)] = *building_wall(b, 2, y, 2, side);
+        return out;
+    };
+    const auto ground = floor_walls(0);
+    duplicate_building_floor(project, ui, 0, status);
+    require(b.size_z == 2 && floor_walls(1) == ground && b.alpha24_areas[0][1] == 2, "a copied floor lost walls");
+    b.alpha24_areas[0][1] = 1;
+    *building_wall(b, 2, 1, 2, 2) = 2;
+    move_building_floor(project, ui, 1, false, status);
+    require(floor_walls(1) == ground && *building_wall(b, 2, 0, 2, 2) == 2 && b.alpha24_areas[0][1] == 0, "moving a floor down");
+    move_building_floor(project, ui, 0, false, status);
+    move_building_floor(project, ui, 1, true, status);
+    require(floor_walls(1) == ground && b.size_z == 2, "moved the bottom floor down, or the top one up");
+    delete_building_floor(project, ui, 0, status);
+    require(floor_walls(0) == ground && b.size_z == 1 && parse_sbb(rebuild_sbb_alpha24(b, {})).size_z == 1, "deleting a floor");
+    delete_building_floor(project, ui, 0, status);
+    require(b.size_z == 1 && building_cell_at(b, 1, 0, 2)->exterior_block() != 0U, "deleted the only floor");
     auto moved = b;
     moved.anchor_x = 1;
     rejects([&] { (void)rebuild_sbb_alpha24(moved, {}); }, "moved anchor");

@@ -72,6 +72,10 @@ std::optional<std::vector<std::size_t>> move_sbb_cells(
 // Inserts a copy of level `level` above it: every cell above moves up one, and the
 // anchor too when it is above. False, unchanged, when the top level would leave the grid.
 bool duplicate_sbb_level(SbbBuilding& building, std::uint32_t level);
+// Removes a level (the ones above move down), or swaps it with the one above. For
+// Alpha 24 buildings, whose anchor is always at 0. False, unchanged, without such levels.
+bool delete_sbb_level(SbbBuilding& building, std::uint32_t level);
+bool swap_sbb_levels(SbbBuilding& building, std::uint32_t lower);
 
 // Moves every filled cell one row toward 0 on each of X and Z that has a filled cell past
 // max_filled_sbb_xz, with the anchor, so the building stays where it is in the city.

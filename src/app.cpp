@@ -1370,6 +1370,18 @@ std::optional<GridCell> building_erase_target(const EditorProject& project, cons
         static_cast<std::int32_t>(cell.z) - static_cast<std::int32_t>(building.anchor_z)};
 }
 
+void delete_building_cell(SbbBuilding& building, std::size_t index) {
+    auto& cell = building.cells[index];
+    const auto x = cell.x, y = cell.y, z = cell.z;
+    if (!sbb_is_alpha24(building.version)) {
+        clear_sbb_cell(cell);
+        return;
+    }
+    clear_sbb_cell(cell);
+    std::fill(cell.alpha24.begin() + 1, cell.alpha24.end(), 0U);
+    update_alpha24_walls(building, x, y, z);
+}
+
 void erase_building_cells(EditorProject& project, EditorUi& ui, const std::vector<GridCell>& cells, std::string& status) {
     auto& building = project.buildings[ui.selected_building].data;
     std::size_t erased = 0;
@@ -1379,9 +1391,7 @@ void erase_building_cells(EditorProject& project, EditorUi& ui, const std::vecto
         if (x < 0 || y < 0 || z < 0) continue;
         auto* cell = building_cell_at(building, static_cast<std::uint32_t>(x), static_cast<std::uint32_t>(y), static_cast<std::uint32_t>(z));
         if (cell == nullptr || !cell->occupied) continue;
-        clear_sbb_cell(*cell);
-        if (sbb_is_alpha24(building.version)) std::fill(cell->alpha24.begin() + 1, cell->alpha24.end(), 0U);
-        update_alpha24_walls(building, static_cast<std::uint32_t>(x), static_cast<std::uint32_t>(y), static_cast<std::uint32_t>(z));
+        delete_building_cell(building, static_cast<std::size_t>(cell - building.cells.data()));
         ++erased;
     }
     if (erased == 0U) return;
@@ -1403,6 +1413,82 @@ std::vector<std::size_t> selected_building_cells(const EditorProject& project, c
     return cells;
 }
 
+namespace {
+constexpr std::array<std::array<int, 2>, 4> kWallSteps{{{0, -1}, {1, 0}, {0, 1}, {-1, 0}}};
+
+// What moving Alpha 24 blocks needs to know from before the move. The four walls of
+// each block go with it, and the ones that stay behind are made again.
+struct Alpha24MovingWalls {
+    std::vector<GridCell> from, to;
+    std::vector<std::array<std::uint32_t, 4>> carried; // each block's walls
+    std::vector<std::array<std::uint32_t, 4>> there;   // the walls of where it goes, when no moving block has them
+};
+
+Alpha24MovingWalls alpha24_moving_walls(const SbbBuilding& building, const std::vector<std::size_t>& cells, std::array<std::int32_t, 3> delta) {
+    Alpha24MovingWalls walls;
+    std::map<GridCell, const SbbCell*> by_place;
+    for (const auto& cell : building.cells) {
+        by_place.try_emplace(GridCell{static_cast<std::int32_t>(cell.x), static_cast<std::int32_t>(cell.y), static_cast<std::int32_t>(cell.z)}, &cell);
+    }
+    const auto wall_at = [&](GridCell at, int side) -> std::uint32_t {
+        if (side == 1) ++at[0];
+        if (side == 2) ++at[2];
+        const auto found = by_place.find(at);
+        if (found == by_place.end()) return 0U;
+        return side == 0 || side == 2 ? found->second->exterior_portal_face() : found->second->interior_portal_face();
+    };
+    for (const auto index : cells) {
+        const auto& cell = building.cells[index];
+        walls.from.push_back({static_cast<std::int32_t>(cell.x), static_cast<std::int32_t>(cell.y), static_cast<std::int32_t>(cell.z)});
+        walls.to.push_back({walls.from.back()[0] + delta[0], walls.from.back()[1] + delta[1], walls.from.back()[2] + delta[2]});
+    }
+    const std::set<GridCell> old(walls.from.begin(), walls.from.end());
+    for (std::size_t i = 0; i < walls.from.size(); ++i) {
+        std::array<std::uint32_t, 4> carried{}, there{};
+        for (int side = 0; side < 4; ++side) {
+            const auto s = static_cast<std::size_t>(side);
+            carried[s] = wall_at(walls.from[i], side);
+            const GridCell next{walls.to[i][0] + kWallSteps[s][0], walls.to[i][1], walls.to[i][2] + kWallSteps[s][1]};
+            if (!old.contains(walls.to[i]) && !old.contains(next)) there[s] = wall_at(walls.to[i], side);
+        }
+        walls.carried.push_back(carried);
+        walls.there.push_back(there);
+    }
+    return walls;
+}
+
+void set_alpha24_moved_walls(SbbBuilding& building, const Alpha24MovingWalls& walls) {
+    const std::set<GridCell> now(walls.to.begin(), walls.to.end());
+    const auto cell_at = [&](const GridCell& at) {
+        return building_cell_at(building, static_cast<std::uint32_t>(at[0]), static_cast<std::uint32_t>(at[1]), static_cast<std::uint32_t>(at[2]));
+    };
+    for (const auto& at : walls.from) {
+        if (now.contains(at)) continue;
+        if (auto* cell = cell_at(at)) std::fill(cell->alpha24.begin() + 1, cell->alpha24.end(), 0U);
+        update_alpha24_walls(building, static_cast<std::uint32_t>(at[0]), static_cast<std::uint32_t>(at[1]), static_cast<std::uint32_t>(at[2]));
+    }
+    for (std::size_t i = 0; i < walls.to.size(); ++i) {
+        const auto& at = walls.to[i];
+        for (int side = 0; side < 4; ++side) {
+            const auto s = static_cast<std::size_t>(side);
+            const GridCell next{at[0] + kWallSteps[s][0], at[1], at[2] + kWallSteps[s][1]};
+            auto value = walls.carried[i][s];
+            if (!now.contains(next)) {
+                // Next to blocks that did not move: solid walls and doors stay, and
+                // otherwise there is a wall only against an empty cell.
+                const auto* other = next[0] >= 0 && next[2] >= 0 ? cell_at(next) : nullptr;
+                if (walls.there[i][s] >= 9U) value = walls.there[i][s];
+                else if (value < 9U) value = other != nullptr && other->exterior_block() != 0U ? 0U : std::max(value, 1U);
+            }
+            if (auto* wall = building_wall(building, static_cast<std::uint32_t>(at[0]), static_cast<std::uint32_t>(at[1]),
+                    static_cast<std::uint32_t>(at[2]), side)) {
+                *wall = value;
+            }
+        }
+    }
+}
+} // namespace
+
 void move_selected_building_cells(EditorProject& project, EditorUi& ui, std::array<std::int32_t, 3> delta, std::string& status) {
     auto& building = project.buildings[ui.selected_building].data;
     const auto cells = selected_building_cells(project, ui);
@@ -1414,7 +1500,9 @@ void move_selected_building_cells(EditorProject& project, EditorUi& ui, std::arr
         status = "an Alpha 24 building cannot grow past its corner";
         return;
     }
+    const auto walls = sbb_is_alpha24(building.version) ? alpha24_moving_walls(building, cells, delta) : Alpha24MovingWalls{};
     const auto moved = move_sbb_cells(building, cells, delta);
+    if (moved && sbb_is_alpha24(building.version)) set_alpha24_moved_walls(building, walls);
     if (!moved) {
         status = "can't move there: a block is in the way or it leaves the 64-cell grid";
         return;
@@ -1461,6 +1549,29 @@ void fix_building_edge(EditorProject& project, EditorUi& ui, std::string& status
     ui.building_tool = BuildingTool::Select;
     status = "no room to shift the building: selected its " + std::to_string(edge.size()) +
         " block(s) in the last row; move them inward or delete them";
+}
+
+void delete_building_floor(EditorProject& project, EditorUi& ui, std::uint32_t level, std::string& status) {
+    if (!delete_sbb_level(project.buildings[ui.selected_building].data, level)) {
+        status = "can't delete the only floor";
+        return;
+    }
+    ui.building_selection.clear();
+    ui.selected_building_cell = 0;
+    ui.building_view_floor = std::max(0, std::min(ui.building_view_floor, static_cast<int>(level) - (level > 0U ? 1 : 0)));
+    mark_building_changed(project, ui);
+    status = "deleted floor " + std::to_string(level);
+}
+
+void move_building_floor(EditorProject& project, EditorUi& ui, std::uint32_t level, bool up, std::string& status) {
+    if (!swap_sbb_levels(project.buildings[ui.selected_building].data, up ? level : level - 1U)) {
+        status = up ? "this is already the top floor" : "this is already the bottom floor";
+        return;
+    }
+    ui.building_selection.clear();
+    ui.building_view_floor = static_cast<int>(up ? level + 1U : level - 1U);
+    mark_building_changed(project, ui);
+    status = "moved floor " + std::to_string(level) + (up ? " up" : " down");
 }
 
 std::string building_cell_label(const SbbBuilding& building, const SbbCell& cell) {
@@ -4712,7 +4823,9 @@ void handle_editor_hotkeys(
             {EditorAction::ToolErase, BuildingTool::ItemSet},
         };
         for (const auto& [action, tool] : building_tool_actions) {
-            if (action_pressed(ui, action)) ui.building_tool = tool;
+            // Alpha 24 has no anchor and no item sets.
+            const bool missing = project_is_alpha24(project) && (tool == BuildingTool::Anchor || tool == BuildingTool::ItemSet);
+            if (!missing && action_pressed(ui, action)) ui.building_tool = tool;
         }
     }
     if (ui.tab == EditorTab::Blocks) {
@@ -4755,6 +4868,21 @@ void handle_editor_hotkeys(
     // over the 3D image stops Delete, the arrows, and placement keys from firing while
     // the user works in another panel.
     if (!viewport_hovered) {
+        return;
+    }
+
+    // Esc, with nothing to cancel, goes back to the Select tool, and then selects nothing.
+    if (IsKeyPressed(KEY_ESCAPE) && ui.tab == EditorTab::City && project.city && !ui.node_drag && !ui.brush_box_start && !ui.box_select_active) {
+        ui.place_click_pending = false;
+        if (ui.city_tool != CityTool::Select) {
+            ui.city_tool = CityTool::Select;
+        } else {
+            ui.city_selection = CitySelectionKind::None;
+            ui.selected_city_buildings.clear();
+            ui.selected_portals.clear();
+            ui.selected_piece_cells.clear();
+            ui.selected_city_streets.clear();
+        }
         return;
     }
 
@@ -4876,7 +5004,7 @@ void handle_editor_hotkeys(
             for (const auto index : selected_building_cells(project, ui)) {
                 auto& cell = building.cells[index];
                 if (ui.building_tool != BuildingTool::ItemSet) {
-                    clear_sbb_cell(cell);
+                    delete_building_cell(building, index);
                     changed = true;
                 } else if (cell.item_set_index != 0U) {
                     cell.item_set_index = 0U;
@@ -5069,9 +5197,7 @@ void draw_viewport_context_menu(EditorProject& project, EditorUi& ui, Camera3D& 
             if (ImGui::MenuItem(selection.size() > 1U ? ICON_FA_TRASH " Delete blocks" : ICON_FA_TRASH " Delete block",
                     shortcut(EditorAction::DeleteSelection).c_str())) {
                 for (const auto index : selection) {
-                    clear_sbb_cell(building.cells[index]);
-                    const auto [cx, cy, cz] = std::tuple{building.cells[index].x, building.cells[index].y, building.cells[index].z};
-                    update_alpha24_walls(building, cx, cy, cz);
+                    delete_building_cell(building, index);
                 }
                 ui.building_selection.clear();
                 mark_building_changed(project, ui);
@@ -5084,6 +5210,7 @@ void draw_viewport_context_menu(EditorProject& project, EditorUi& ui, Camera3D& 
                 {BuildingTool::Erase, "Erase blocks"}, {BuildingTool::PaintTexture, "Paint faces"}, {BuildingTool::Anchor, "Move anchor"},
                 {BuildingTool::ItemSet, "Place item set"}};
             for (const auto& [tool, name] : tools) {
+                if (project_is_alpha24(project) && (tool == BuildingTool::Anchor || tool == BuildingTool::ItemSet)) continue;
                 if (ImGui::MenuItem(name, nullptr, ui.building_tool == tool)) ui.building_tool = tool;
             }
             ImGui::EndMenu();
@@ -6663,6 +6790,8 @@ int run_editor_app() {
                     if (city_cursor.has_value()) {
                         begin_city_action(*project, ui, "place building");
                         place_city_building_from_template(*project, ui, *city_cursor);
+                        // The new building is selected, so R and the arrows act on it. Shift keeps placing.
+                        if (!IsKeyDown(KEY_LEFT_SHIFT) && !IsKeyDown(KEY_RIGHT_SHIFT)) ui.city_tool = CityTool::Select;
                     }
                 } else if (ui.city_tool == CityTool::Road) {
                     // Commit the same snapped cursor and prepared road the preview used.

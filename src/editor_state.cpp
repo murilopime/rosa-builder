@@ -242,16 +242,59 @@ bool duplicate_sbb_level(SbbBuilding& building, std::uint32_t level) {
     for (auto& cell : building.cells) {
         if (cell.y > level) ++cell.y;
     }
+    const bool alpha24 = sbb_is_alpha24(building.version);
+    if (alpha24) {
+        for (auto& area : building.alpha24_areas) {
+            if (area[4] != 0 && area[1] > static_cast<std::int32_t>(level)) ++area[1];
+        }
+    }
     if (building.anchor_y > level) ++building.anchor_y;
     std::vector<SbbCell> copies;
     for (const auto& cell : building.cells) {
-        if (cell.y == level && cell.occupied) copies.push_back(cell);
+        // The empty cells of an Alpha 24 level keep the walls of its east and south edges.
+        if (cell.y == level && (cell.occupied || alpha24)) copies.push_back(cell);
     }
     for (const auto& copy : copies) {
         auto& target = building.cells[sbb_cell_index_at(building, copy.x, level + 1U, copy.z)];
         const auto keep = std::tuple{target.index, target.x, target.y, target.z};
         target = copy;
         std::tie(target.index, target.x, target.y, target.z) = keep;
+    }
+    return true;
+}
+
+namespace {
+std::uint32_t sbb_level_count(const SbbBuilding& building) {
+    std::uint32_t count = 0;
+    for (const auto& cell : building.cells) count = std::max(count, cell.y + 1U);
+    return count;
+}
+} // namespace
+
+bool delete_sbb_level(SbbBuilding& building, std::uint32_t level) {
+    const auto count = sbb_level_count(building);
+    if (level >= count || count < 2U) return false;
+    std::erase_if(building.cells, [level](const SbbCell& cell) { return cell.y == level; });
+    for (auto& cell : building.cells) {
+        if (cell.y > level) --cell.y;
+    }
+    for (auto& area : building.alpha24_areas) {
+        if (area[4] != 0 && area[1] > static_cast<std::int32_t>(level)) --area[1];
+    }
+    return true;
+}
+
+bool swap_sbb_levels(SbbBuilding& building, std::uint32_t lower) {
+    const auto count = sbb_level_count(building);
+    if (count < 2U || lower >= count - 1U) return false;
+    for (auto& cell : building.cells) {
+        if (cell.y == lower) ++cell.y;
+        else if (cell.y == lower + 1U) --cell.y;
+    }
+    for (auto& area : building.alpha24_areas) {
+        if (area[4] != 1) continue; // Taller areas cover both levels or more.
+        if (area[1] == static_cast<std::int32_t>(lower)) ++area[1];
+        else if (area[1] == static_cast<std::int32_t>(lower) + 1) --area[1];
     }
     return true;
 }

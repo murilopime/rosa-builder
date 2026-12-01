@@ -96,7 +96,7 @@ To move a road junction, click its crossing (or the end of a road) with the Sele
 
 Dragging the arrows of a selected road moves that road only. A corner stretches to stay joined; any other end lets go and joins the road or junction it lands on. Turn on **Move connected roads too** in the road's panel to carry the roads in line with it along.
 
-Esc ends a road, or cancels a junction or gizmo drag.
+After you place a building it is selected, so R and the arrow keys act on it; Shift+click keeps placing. Esc ends a road or cancels a drag; otherwise it goes back to Select, and then selects nothing.
 
 ### Building tools
 

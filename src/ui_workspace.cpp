@@ -323,7 +323,7 @@ const char* tool_hint(const EditorUi& ui) {
     }
     switch (ui.city_tool) {
         case CityTool::Select: return "Click to select, drag a box for many. Right-click for actions. Middle-drag orbits, Shift+middle pans.";
-        case CityTool::Building: return "Pick a building below; the outline shows where it lands. R turns it, click to place.";
+        case CityTool::Building: return "Pick a building below; the outline shows where it lands. R turns it, click to place. Shift+click places more; Esc stops.";
         case CityTool::Road: return ui.pending_road_start ? "Click to lay the next straight segment. Esc or clicking the end finishes."
                                                           : "Click to start a road.";
         case CityTool::Piece: return "Choose what to place, then click. R turns it. Brush: single, drag, box, or circle.";
@@ -412,7 +412,14 @@ void draw_toolbar_window(EditorProject* project, EditorUi& ui, Camera3D& camera,
                 {ICON_FA_ANCHOR, BuildingTool::Anchor, "Move anchor"},
                 {ICON_FA_OBJECT_GROUP, BuildingTool::ItemSet, "Place item set"},
             };
-            tool_row(tools, ui.building_tool, ui);
+            static constexpr ToolEntry<BuildingTool> alpha24_tools[] = {tools[0], tools[1], tools[2], tools[3], tools[4]};
+            if (project_is_alpha24(*project)) {
+                // Alpha 24 has no anchor and no item sets.
+                if (ui.building_tool == BuildingTool::Anchor || ui.building_tool == BuildingTool::ItemSet) ui.building_tool = BuildingTool::Select;
+                tool_row(alpha24_tools, ui.building_tool, ui);
+            } else {
+                tool_row(tools, ui.building_tool, ui);
+            }
             toolbar_divider();
             // The whole building, or one floor; the floor is also Add Block's locked level.
             ui.selected_building = std::min(ui.selected_building, project->buildings.size() - 1U);

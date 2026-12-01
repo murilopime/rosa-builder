@@ -1832,6 +1832,10 @@ std::vector<std::size_t> selected_building_cells(const EditorProject& project, c
 // Moves the selection by whole cells; the status says why when it can't.
 void move_selected_building_cells(EditorProject& project, EditorUi& ui, std::array<std::int32_t, 3> delta, std::string& status);
 void duplicate_building_floor(EditorProject& project, EditorUi& ui, std::uint32_t level, std::string& status);
+void delete_building_floor(EditorProject& project, EditorUi& ui, std::uint32_t level, std::string& status);
+void move_building_floor(EditorProject& project, EditorUi& ui, std::uint32_t level, bool up, std::string& status);
+// Empties a cell, and makes the walls around it again in Alpha 24 buildings. May add cells.
+void delete_building_cell(SbbBuilding& building, std::size_t index);
 // Pulls blocks off the last X/Z row (pull_sbb_edge_inward), or selects them when there is no room.
 void fix_building_edge(EditorProject& project, EditorUi& ui, std::string& status);
 // "Buildblock office01", "Piece wall_a / desk": what a cell holds, by name.
