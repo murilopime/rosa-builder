@@ -326,7 +326,7 @@ const char* tool_hint(const EditorUi& ui) {
         case CityTool::Building: return "Pick a building below; the outline shows where it lands. R turns it, click to place.";
         case CityTool::Road: return ui.pending_road_start ? "Click to lay the next straight segment. Esc or clicking the end finishes."
                                                           : "Click to start a road.";
-        case CityTool::Piece: return "Pick a piece below; the ghost shows where it lands. R turns it. Brush: single, drag, box, or circle.";
+        case CityTool::Piece: return "Choose what to place, then click. R turns it. Brush: single, drag, box, or circle.";
         case CityTool::Erase: return "Click or drag over the red-highlighted building, road, or piece to delete it.";
     }
     return "";
@@ -494,7 +494,7 @@ void draw_asset_drawer_window(EditorProject* project, EditorUi& ui, std::string&
         return;
     }
     const bool has_city = project != nullptr && project->city.has_value();
-    const bool drawer_pieces = has_city && ui.tab == EditorTab::City && ui.city_tool == CityTool::Piece;
+    const bool drawer_pieces = has_city && !project_is_alpha24(*project) && ui.tab == EditorTab::City && ui.city_tool == CityTool::Piece;
     const bool drawer_blocks = project != nullptr && ui.tab == EditorTab::Blocks;
     const bool drawer_buildings = project != nullptr && !drawer_pieces && (has_city || ui.tab == EditorTab::Buildings) &&
         (ui.tab == EditorTab::City || ui.tab == EditorTab::Buildings) && !project->buildings.empty();
@@ -806,7 +806,7 @@ void draw_properties_window(EditorProject* project, EditorUi& ui, std::string& s
         switch (ui.city_tool) {
             case CityTool::Building: context = "Place building"; break;
             case CityTool::Road: context = "Lay road"; break;
-            case CityTool::Piece: context = "Place piece"; break;
+            case CityTool::Piece: context = project_is_alpha24(*project) ? "Paint ground" : "Place piece"; break;
             case CityTool::Erase: context = "Erase"; break;
             default: break;
         }
@@ -864,6 +864,29 @@ void draw_properties_window(EditorProject* project, EditorUi& ui, std::string& s
                     draw_place_height(ui);
                     if (!ui.placement_conflict.empty()) {
                         ImGui::TextColored(ImVec4(1.0F, 0.4F, 0.35F, 1.0F), ICON_FA_TRIANGLE_EXCLAMATION " %s", ui.placement_conflict.c_str());
+                    }
+                }
+            } else if (ui.city_tool == CityTool::Piece && project_is_alpha24(*project)) {
+                if (ImGui::CollapsingHeader("Painting ground", ImGuiTreeNodeFlags_DefaultOpen)) {
+                    for (std::size_t i = 0; i < alpha24_ground_kinds.size(); ++i) {
+                        if (ImGui::RadioButton(alpha24_ground_kinds[i].name, ui.ground_kind == i)) ui.ground_kind = i;
+                    }
+                    const auto& chosen = alpha24_ground_kinds[std::min(ui.ground_kind, alpha24_ground_kinds.size() - 1U)];
+                    if (chosen.kind != 0 && chosen.kind != 7) {
+                        ImGui::SeparatorText("Material");
+                        ImGui::RadioButton("Concrete", &ui.ground_material, 0);
+                        ImGui::RadioButton("Asphalt", &ui.ground_material, 1);
+                        ImGui::RadioButton("Grass", &ui.ground_material, 2);
+                    }
+                    if (chosen.turns) {
+                        static constexpr std::array<const char*, 4> sides{"-Z", "+X", "+Z", "-X"};
+                        static constexpr std::array<const char*, 4> corners{"-X -Z", "+X -Z", "+X +Z", "-X +Z"};
+                        ImGui::SeparatorText("Direction");
+                        if (ImGui::Button(ICON_FA_ROTATE " Turn")) ui.selected_piece_rotation = (ui.selected_piece_rotation + 1) & 3;
+                        help_tooltip(ui, "Turn the tile before painting it", EditorAction::RotateSelection);
+                        ImGui::SameLine();
+                        const auto turn = static_cast<std::size_t>(ui.selected_piece_rotation & 3U);
+                        ImGui::Text("%s: %s", chosen.kind == 2 ? "Low side" : "On", (chosen.kind == 12 ? corners : sides)[turn]);
                     }
                 }
             } else if (ui.city_tool == CityTool::Piece && !project->blocks.empty()) {

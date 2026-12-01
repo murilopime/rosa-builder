@@ -2,6 +2,7 @@
 // Alpha 24 files: SBC 6, SBB 6-10, and saving a data folder. With PAFTA_ALPHA24_DATA set
 // to a real data folder, its files are also checked (on a copy; the folder is only read).
 #include "app_internal.hpp"
+#include "scene.hpp"
 #include <imgui.h>
 
 #include <chrono>
@@ -9,6 +10,8 @@
 #include <filesystem>
 #include <iostream>
 #include <map>
+#include <set>
+#include <cmath>
 #include <stdexcept>
 #include <string>
 
@@ -143,6 +146,67 @@ void test_formats() {
     refuses([](SbcMap& m) { m.alpha24_tiles.bytes.reset(); }, "no tiles");
 }
 
+// The world cell of every turn, against the game's rule: a quarter turn moves cell (x, z)
+// of a size_x by size_z building to (size_z - 1 - z, x) and swaps the sizes.
+void test_city() {
+    for (int turns = 0; turns < 4; ++turns) {
+        SbcBuilding placement{0, "house", 100, 6, 200, turns};
+        placement.footprint = {true, 24, 16};
+        for (int z = 0; z < 16; ++z) {
+            for (int x = 0; x < 24; ++x) {
+                int ex = x, ez = z, sx = 24, sz = 16;
+                for (int t = 0; t < turns; ++t) { const int old = ex; ex = sz - 1 - ez; ez = old; std::swap(sx, sz); }
+                const auto p = native_city_building_transform_point(placement, {x * 4.0F + 2.0F, 0.0F, z * 4.0F + 2.0F}, 4.0F);
+                require(std::abs(p.x - ((100 + ex) * 4.0F + 2.0F)) < 0.01F && std::abs(p.z - ((200 + ez) * 4.0F + 2.0F)) < 0.01F,
+                    "turned building cell is in the wrong place");
+            }
+        }
+    }
+    auto map = parse_sbc(make_sbc());
+    const auto before = map;
+    const auto revision = map.alpha24_tiles.revision;
+    const auto index = std::size_t{200} * 1024 + 300;
+    require(set_alpha24_tile(map, 300, 200, 0x91), "paint");
+    require((*map.alpha24_tiles.bytes)[index] == 0x91 && map.alpha24_tiles.revision != revision, "tile not painted");
+    require(*before.alpha24_tiles.bytes != *map.alpha24_tiles.bytes && before != map, "painting changed the undo copy");
+    const auto* held = map.alpha24_tiles.bytes.get();
+    require(set_alpha24_tile(map, 301, 200, 0x91) && map.alpha24_tiles.bytes.get() == held, "a stroke copied the tiles again");
+    for (const auto& [x, z] : {std::pair{0, 5}, {5, 0}, {511, 5}, {5, 511}, {-1, 5}}) {
+        require(!set_alpha24_tile(map, x, z, 1), "painted outside the cells the game reads");
+    }
+    require(parse_sbc(rebuild_sbc_alpha24(map, make_sbc())).alpha24_tiles == map.alpha24_tiles, "painted tiles not saved");
+
+    std::set<std::uint8_t> values;
+    EditorUi ui;
+    for (std::size_t kind = 0; kind < alpha24_ground_kinds.size(); ++kind) {
+        for (std::size_t turn = 0; turn < 4; ++turn) {
+            ui.ground_kind = kind;
+            ui.selected_piece_rotation = turn;
+            const auto value = alpha24_brush_tile(ui);
+            values.insert(static_cast<std::uint8_t>(value >> 4U));
+            require((value >> 4U) == alpha24_ground_kinds[kind].kind + (alpha24_ground_kinds[kind].turns ? turn : 0U), "brush value");
+        }
+    }
+    require(values.size() == 16, "the brush cannot paint every kind");
+
+    const auto scene = build_map_scene(before, {}, false, true, MapSceneBuild::Complete);
+    require(!scene.city_tiles.empty() || !scene.city_tile_buffer.triangles.empty(), "no ground");
+    for (const auto& tile : scene.city_tiles) require(tile.y == 5 && tile.kind == CityTileKind::Road, "road height or curb");
+    require(scene.terrain && scene.terrain->alpha24 && terrain_height_at(*scene.terrain, 100.0F, 100.0F) == 24.0F &&
+        terrain_height_at(*scene.terrain, 100.0F, 144.0F * 4.0F) == 16.0F, "ground height");
+    // The ground must face up, or it would be invisible from above.
+    const auto& mesh = scene.city_tile_buffer;
+    std::size_t up = 0;
+    for (const auto& t : mesh.triangles) {
+        const auto& a = mesh.vertices[t.indices[0]].position;
+        const auto& b = mesh.vertices[t.indices[1]].position;
+        const auto& c = mesh.vertices[t.indices[2]].position;
+        const auto n = (b.z - a.z) * (c.x - a.x) - (b.x - a.x) * (c.z - a.z);
+        if (std::abs(a.y - b.y) < 1e-5F && std::abs(a.y - c.y) < 1e-5F && a.y > 24.0F) { require(n < 0.0F, "ground faces down"); ++up; }
+    }
+    require(up > 1000, "ground tiles missing");
+}
+
 std::map<std::string, Bytes> folder_files(const fs::path& root) {
     std::map<std::string, Bytes> files;
     for (const auto& entry : fs::recursive_directory_iterator{root}) {
@@ -184,6 +248,23 @@ void test_folder(const fs::path& game) {
         require(rebuild_sbb_alpha24(project.buildings[i].data, project.building_bytes[i]) == project.building_bytes[i],
             "rebuilt building differs: " + project.buildings[i].name);
     }
+    // With the footprints known, no building stands on a road (checked on real cities).
+    const auto placements = resolve_placement_buildings(project);
+    const auto scene = build_map_scene(project.city->data, placements, false, true, MapSceneBuild::Complete);
+    std::set<std::pair<int, int>> roads;
+    for (const auto& tile : scene.city_tiles) roads.insert({tile.x, tile.z});
+    std::size_t on_road = 0;
+    for (std::size_t i = 0; i < placements.size(); ++i) {
+        const auto& placement = project.city->data.buildings[i];
+        require(placement.footprint.active && placements[i] &&
+            placement.footprint.size_x == static_cast<int>(placements[i]->size_x), "footprint not filled in");
+        for (const auto& cell : placements[i]->cells) {
+            if (cell.y != 0 || cell.exterior_block() == 0 || cell.x == placements[i]->size_x || cell.z == placements[i]->size_y) continue;
+            const auto p = native_city_building_transform_point(placement, {cell.x * 4.0F + 2.0F, 0.0F, cell.z * 4.0F + 2.0F}, 4.0F);
+            on_road += roads.contains({static_cast<int>(std::floor(p.x / 4)), static_cast<int>(std::floor(p.z / 4))});
+        }
+    }
+    require(on_road == 0, std::to_string(on_road) + " building cells stand on roads");
     save(project, ui, data, status);
     require(status.find("no file had to change") != std::string::npos, "unchanged save: " + status);
     require(folder_files(data) == original && backup_count(data) == 0, "an unchanged save changed files");
@@ -212,6 +293,14 @@ void test_folder(const fs::path& game) {
     project.buildings[0].data.cells[0].alpha24[1] ^= 1U;
     save(project, ui, data, status);
     require(folder_files(data) == original, "undoing a building edit did not restore the same bytes");
+
+    set_city_piece_voxel(project, ui, {400, 6, 400});
+    require(ui.city_dirty && (*project.city->data.alpha24_tiles.bytes)[400 * 1024 + 400] == 0x10, "paint tool");
+    save(project, ui, data, status);
+    require(parse_sbc_file(data / "city.sbc").alpha24_tiles == project.city->data.alpha24_tiles, "painted map not saved: " + status);
+    set_alpha24_tile(project.city->data, 400, 400, parse_sbc(original.at("city.sbc")).alpha24_tiles.bytes->at(400 * 1024 + 400));
+    save(project, ui, data, status);
+    require(folder_files(data) == original, "clearing the paint did not restore the same bytes");
 
     // A rejected save leaves everything alone.
     const auto backups = backup_count(data);
@@ -243,6 +332,7 @@ int main() {
     ImGui::CreateContext();
     try {
         test_formats();
+        test_city();
         write_file_bytes(root / "made/data/city.sbc", make_sbc());
         write_file_bytes(root / "made/data/building/house.sbb", make_sbb(10));
         write_file_bytes(root / "made/data/building/old.sbb", make_sbb(6));

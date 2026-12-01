@@ -41,4 +41,19 @@ A cell takes 60 bytes in version 6, 64 in 7 to 9, and 72 in 10. There is no anch
 
 Saving needs no conversion and never writes `city2.sbc` or `test.csx`. Files that would not change are not written. Names keep their leftover bytes after the NUL, so an unchanged file stays byte for byte the same. Replaced files are first copied to `pafta_backups/<milliseconds since 1970>/`. A building keeps its version unless an edit needs a version 10 field. Buildings removed or renamed in the editor keep their old file on disk.
 
-The wall tools of the editor still use the newer game's wall codes. They are not the Alpha 24 ones, so do not change walls of Alpha 24 buildings yet. The city view also does not draw ground tiles or Alpha 24 road heights yet.
+The wall tools of the editor still use the newer game's wall codes. They are not the Alpha 24 ones, so do not change walls of Alpha 24 buildings yet.
+
+## In the editor
+
+Roads lie at cell level 5 and everything else starts at level 6, so Pafta keeps those heights while you edit and writes the Y values the file had. A quarter turn moves cell `(x, z)` to `(size_z - 1 - z, x)` and swaps the sizes, so a turned building stays in the corner its placement names. The ground is solid over 512 x 512 cells, with Z 136 to 151 left open for the train track, which the editor does not draw.
+
+| Tile kind (high four bits) | What the game builds on level 6 |
+|---|---|
+| 0, 7 | nothing; the cell below is flat asphalt |
+| 1 | sidewalk plate, with an edge toward every neighbour that is not kind 1 |
+| 2 to 5 | ramp to the plate's height: low side at -Z, +X, +Z, -X |
+| 6 | solid block |
+| 8 to 11 | low wall on a plate, at -Z, +X, +Z, -X |
+| 12 to 15 | corner post on a plate, clockwise from -X -Z |
+
+A tile other than 0 also replaces the road cell under it. Buildings replace tiles. The hills outside the city are only similar to the game's.

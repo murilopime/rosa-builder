@@ -179,6 +179,7 @@ void service_project_file_jobs(EditorProject& project, EditorUi& ui, std::string
             project.buildblocks = std::move(saved.buildblocks);
             project.generated_city_assets = std::move(saved.generated_city_assets);
             project.saved_undo_depth = project.undo_stack.size();
+            sync_alpha24_city(project);
             project.city_baseline = project.city ? std::optional{project.city->data} : std::nullopt;
             ui.city_dirty = ui.building_dirty = ui.block_dirty = ui.buildblock_dirty = false;
             if (upgraded) {
@@ -1197,6 +1198,7 @@ std::optional<EditorProject> load_project_folder(const std::filesystem::path& fo
             project.render_logs.push_back("skipped " + warning);
         }
     }
+    sync_alpha24_city(project);
     if (project.city) snapshot_city_buildings(project); // prepare worker geometry during loading
     return project;
 }
@@ -1550,6 +1552,7 @@ void save_alpha24_impl(EditorProject& project, EditorUi& ui, const std::filesyst
     project.building_bytes = std::move(building_bytes);
     for (auto& asset : project.blocks) asset.dirty = false;
     project.city = LoadedAsset<SbcMap>{output, output.stem().string(), parse_sbc(map_bytes)};
+    sync_alpha24_city(project);
     project.city_bytes = std::move(map_bytes);
     project.city_promotion_failed = false;
     ui.city_dirty = ui.building_dirty = ui.block_dirty = ui.buildblock_dirty = false;

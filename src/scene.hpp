@@ -294,6 +294,7 @@ struct CityTerrain {
     // Tile cells (CityCornerStampMap keys) where the land-use mask cuts the ground away.
     std::unordered_set<std::uint64_t> covered_cells;
     bool city_map{true};
+    bool alpha24{};
 };
 
 struct CityTrafficLightPole {

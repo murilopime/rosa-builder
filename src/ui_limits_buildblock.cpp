@@ -127,6 +127,12 @@ std::optional<RectRef> rect_ref(SblLayer& layer, int kind, int index) {
 } // namespace
 
 int draw_map_limit_warnings(EditorProject& project) {
+    if (project_is_alpha24(project)) {
+        const auto& map = project.city->data;
+        ImGui::TextDisabled("Alpha 24 limits: %zu of 1024 buildings,\n%zu of 512 roads, %zu of 1024 junctions", map.buildings.size(),
+            map.streets.size(), map.intersections.size());
+        return 0;
+    }
     auto& report = cached_report();
     const auto fp = project.city_scene_cache_fingerprint ^ (static_cast<std::uint64_t>(project.buildings.size()) << 48) ^
         (project.city ? static_cast<std::uint64_t>(project.city->data.buildings.size()) : 0ULL);

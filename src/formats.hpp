@@ -183,6 +183,17 @@ struct SbcStreet {
     bool operator==(const SbcStreet&) const = default;
 };
 
+// Alpha 24 turns a building inside its own footprint, so drawing a placement needs the
+// size of its building. The editor fills this in (sync_alpha24_city); it is not part of
+// the file, so it never makes two placements different.
+struct Alpha24Footprint {
+    bool active{};
+    std::int32_t size_x{};
+    std::int32_t size_z{};
+
+    bool operator==(const Alpha24Footprint&) const { return true; }
+};
+
 struct SbcBuilding {
     std::size_t index{};
     std::string name;
@@ -190,6 +201,7 @@ struct SbcBuilding {
     std::int32_t y{};
     std::int32_t z{};
     std::int32_t rotation{};
+    Alpha24Footprint footprint{};
 
     bool operator==(const SbcBuilding&) const = default;
 };
@@ -239,10 +251,12 @@ struct SbcPortalConnection {
 };
 
 // The 1024 x 1024 ground tiles of an Alpha 24 city (one byte each, rows along x).
-// Shared, because map snapshots for undo are copied often. Never change the bytes in
-// place: make a new vector.
+// Shared, because map snapshots for undo are copied often. Only set_alpha24_tile changes
+// them: in place when nothing else holds them, or else in a copy.
 struct SbcAlpha24Tiles {
     std::shared_ptr<const std::vector<std::uint8_t>> bytes;
+    // Different for every state of the bytes, so a fingerprint does not have to read them.
+    std::uint64_t revision{};
 
     bool operator==(const SbcAlpha24Tiles& other) const {
         return bytes == other.bytes || (bytes && other.bytes && *bytes == *other.bytes);
@@ -252,6 +266,8 @@ inline constexpr std::size_t alpha24_tile_bytes = std::size_t{1024} * 1024;
 
 // Sub Rosa Alpha 24 uses SBC 6 and SBB 6-10.
 constexpr bool sbc_is_alpha24(std::uint32_t version) { return version == 6; }
+// The game ignores the Y of Alpha 24 junctions and buildings and puts everything here.
+inline constexpr std::int32_t alpha24_city_level = 6;
 constexpr bool sbb_is_alpha24(std::uint32_t version) { return version >= 6 && version <= 10; }
 
 struct SbcMap {
@@ -474,6 +490,8 @@ std::vector<std::uint8_t> patch_sbc_city_blocks(const std::vector<std::uint8_t>&
 std::vector<std::uint8_t> patch_sbc_portals(const std::vector<std::uint8_t>& bytes, const SbcMap& map);
 std::vector<std::uint8_t> rebuild_sbc_layout(const std::vector<std::uint8_t>& bytes, const SbcMap& map);
 std::vector<std::uint8_t> rebuild_sbc(const SbcMap& map);
+// Sets one ground tile. False outside the cells the game reads (1 to 510).
+bool set_alpha24_tile(SbcMap& map, std::int32_t x, std::int32_t z, std::uint8_t value);
 // Whether Alpha 24 can load a building or block file with this name.
 bool alpha24_file_name_valid(const std::string& name);
 // The Alpha 24 writers. They throw when the game could not load the result. `source` is

@@ -1531,6 +1531,7 @@ struct NativeCityIntersection {
     std::int32_t ext_x_neg{};  // native field_0x34: max right width of z-streets
     std::int32_t ext_z_pos{};  // native field_0x30: max right width of x-streets
     std::int32_t ext_z_neg{};  // native field_0x38: max left width of x-streets
+    bool alpha24{};
     std::int32_t street_south{-1};  // street leaving toward +x (native streetSouth)
     std::int32_t street_north{-1};  // street arriving from -x
     std::int32_t street_west{-1};   // street leaving toward +z
@@ -1554,6 +1555,9 @@ struct NativeCityStreet {
 struct NativeCityGraph {
     std::vector<NativeCityIntersection> intersections;
     std::vector<NativeCityStreet> streets;
+    // Alpha 24 roads have no curbs of their own (ground tiles make them), and every
+    // road end has a stop line.
+    bool alpha24{};
 };
 
 float native_road_surface_y(std::int32_t level) {
@@ -1562,12 +1566,14 @@ float native_road_surface_y(std::int32_t level) {
 
 NativeCityGraph build_native_city_graph(const SbcMap& map) {
     NativeCityGraph graph;
+    graph.alpha24 = sbc_is_alpha24(map.version);
     graph.intersections.reserve(map.intersections.size());
     for (const auto& intersection : map.intersections) {
         NativeCityIntersection native;
         native.gx = intersection.x;
         native.gz = intersection.z;
-        native.level = intersection.y - 1;
+        native.level = graph.alpha24 ? alpha24_city_level - 1 : intersection.y - 1;
+        native.alpha24 = graph.alpha24;
         graph.intersections.push_back(native);
     }
 
@@ -2054,7 +2060,9 @@ void place_native_street_tiles(
         const auto k = delta > 0 ? run_pos : run_len - 1 - run_pos;
         const auto top_center = static_cast<float>(height) * 4.0F + 0.25F + (static_cast<float>(k) + 0.5F) * step;
 
-        if (!in_slope) {
+        if (graph.alpha24) {
+            // No curbs.
+        } else if (!in_slope) {
             place(coord, left_curb, height + 1, curb, kFacesZero, CityTileKind::Curb);
             place(coord, right_curb, height + 1, curb, kFacesZero, CityTileKind::Curb);
         } else {
@@ -2104,10 +2112,10 @@ void place_native_street_tiles(
     // code, when that end has a cross street (extents measured before the +1 growth).
     // The rest of the face array is whatever the last lane wrote.
     last_faces[5] = along_x ? 0x4801 : 0x4301;
-    const auto from_cap = along_x
+    const auto from_cap = graph.alpha24 ? seg_len > 0 : along_x
         ? from.ext_x_pos > 0 && (from.ext_z_pos > 0 || from.ext_z_neg > 0)
         : from.ext_z_pos > 0 && (from.ext_x_pos > 0 || from.ext_x_neg > 0);
-    const auto to_cap = along_x
+    const auto to_cap = graph.alpha24 ? seg_len > 0 : along_x
         ? to.ext_x_neg > 0 && (to.ext_z_pos > 0 || to.ext_z_neg > 0)
         : to.ext_z_neg > 0 && (to.ext_x_pos > 0 || to.ext_x_neg > 0);
     for (auto cross = center - street.left_width; cross < center + street.right_width; ++cross) {
@@ -2134,6 +2142,7 @@ void place_native_intersection_tiles(CityTileMap& tiles, const NativeCityInterse
         }
     }
 
+    if (intersection.alpha24) return;
     const auto curb = kNativeMeshBlock | native_curb_block_id;
     const auto curb_level = intersection.level + 1;
     const auto z_row_begin = intersection.gz - intersection.ext_z_neg - 1;
@@ -3178,6 +3187,176 @@ BuildingRenderBuffer build_city_tile_render_buffer(const std::vector<CityTileCel
 // How far world cells (roads, pieces) sit above their stamped level.
 constexpr float kWorldCellLift = 0.25F;
 
+// -----------------------------------------------------------------------------
+// Alpha 24 ground (docs/file_formats/alpha24.md)
+// -----------------------------------------------------------------------------
+
+// The level the ground tops out at is 6: tiles and buildings start there.
+constexpr float kAlpha24GroundTop = 24.0F;
+
+// The solid ground: 512 x 512 cells, with a band along X left open for the train track.
+bool alpha24_ground_cell(std::int32_t x, std::int32_t z) {
+    return x >= 0 && x < 512 && z >= 0 && z < 512 && (z < 136 || z > 151);
+}
+
+// ponytail: the city is exact; the hills outside it only look alike, because nothing
+// can be built on them. They use the newer game's island, blended in over 128 units.
+float alpha24_terrain_height(float x, float z) {
+    const auto outside = std::max({0.0F, -x, x - 2048.0F, -z, z - 2048.0F});
+    if (outside <= 0.0F) {
+        const auto cell = static_cast<std::int32_t>(std::floor(z / 4.0F));
+        return cell >= 136 && cell <= 151 ? 16.0F : kAlpha24GroundTop;
+    }
+    return lerp(kAlpha24GroundTop, native_like_city_terrain_height(x, z, false), std::min(1.0F, outside / 128.0F));
+}
+
+// Cells whose ground tile a building replaces: its lowest floor's filled cells.
+std::unordered_set<std::uint64_t> alpha24_building_cells(const SbcMap& map, const std::vector<const SbbBuilding*>& placement_buildings) {
+    std::unordered_set<std::uint64_t> cells;
+    for (std::size_t i = 0; i < map.buildings.size() && i < placement_buildings.size(); ++i) {
+        const auto* building = placement_buildings[i];
+        if (building == nullptr) continue;
+        for (const auto& cell : building->cells) {
+            if (cell.y != 0U || cell.exterior_block() == 0U || native_rotation_drops_cell(*building, cell, map.buildings[i].rotation)) continue;
+            const auto world = native_city_building_transform_point(map.buildings[i],
+                {(static_cast<float>(cell.x) + 0.5F) * 4.0F, 0.0F, (static_cast<float>(cell.z) + 0.5F) * 4.0F}, 4.0F);
+            cells.insert(CityCornerStampMap::key(static_cast<std::int32_t>(std::floor(world.x / 4.0F)),
+                static_cast<std::int32_t>(std::floor(world.z / 4.0F))));
+        }
+    }
+    return cells;
+}
+
+// Adds the ground and its tiles to the road mesh. Like the rest of this mesh, cells sit
+// 0.25 above their level. Nothing here is tagged as a road tile.
+void append_alpha24_ground(BuildingRenderBuffer& buffer, const SbcMap& map, const std::vector<CityTileCell>& roads,
+    const std::unordered_set<std::uint64_t>& building_cells) {
+    if (!map.alpha24_tiles.bytes || map.alpha24_tiles.bytes->size() != alpha24_tile_bytes) return;
+    const auto& tiles = *map.alpha24_tiles.bytes;
+    const auto tile_at = [&](std::int32_t x, std::int32_t z) -> unsigned {
+        return x < 1 || z < 1 || x > 510 || z > 510 ? 0U : tiles[static_cast<std::size_t>(z) * 1024U + static_cast<std::size_t>(x)];
+    };
+    constexpr float unit = 4.0F;
+    constexpr float base = kAlpha24GroundTop + kWorldCellLift;
+    const auto asphalt = material_id_for_name(buffer, "city_road_asphalt");
+    const auto material_of = [&](unsigned tile) {
+        const auto low = tile & 15U;
+        return low == 1U ? asphalt : material_id_for_name(buffer, low == 0U ? "city_curb_concrete" : "city_terrain_grass");
+    };
+    // Corners in the order the other tile faces use, with textures repeating per cell.
+    const auto quad = [&](const std::array<Vec3, 4>& p, std::uint32_t material, bool side) {
+        const auto first = static_cast<std::uint32_t>(buffer.vertices.size());
+        for (const auto& v : p) {
+            buffer.vertices.push_back({v, side ? (v.x + v.z) / unit : v.x / unit, (side ? v.y : v.z) / unit, 0.0F});
+        }
+        buffer.triangles.push_back({{first, first + 1U, first + 2U}, material, false});
+        buffer.triangles.push_back({{first, first + 2U, first + 3U}, material, false});
+    };
+    const auto top = [&](float x0, float z0, float x1, float z1, float y, std::uint32_t material) {
+        quad({{{x0, y, z0}, {x1, y, z0}, {x1, y, z1}, {x0, y, z1}}}, material, false);
+    };
+    // The four sides of a box that `sides` names: 1 -Z, 2 +X, 4 +Z, 8 -X.
+    const auto box_sides = [&](float x0, float z0, float x1, float z1, float y0, float y1, unsigned sides, std::uint32_t material) {
+        if (sides & 1U) quad({{{x1, y1, z0}, {x0, y1, z0}, {x0, y0, z0}, {x1, y0, z0}}}, material, true);
+        if (sides & 2U) quad({{{x1, y1, z1}, {x1, y1, z0}, {x1, y0, z0}, {x1, y0, z1}}}, material, true);
+        if (sides & 4U) quad({{{x0, y1, z1}, {x1, y1, z1}, {x1, y0, z1}, {x0, y0, z1}}}, material, true);
+        if (sides & 8U) quad({{{x0, y1, z0}, {x0, y1, z1}, {x0, y0, z1}, {x0, y0, z0}}}, material, true);
+    };
+
+    std::vector<bool> road(512U * 512U);
+    for (const auto& tile : roads) {
+        if (tile.y == 5 && tile.x >= 0 && tile.x < 512 && tile.z >= 0 && tile.z < 512) {
+            road[static_cast<std::size_t>(tile.z) * 512U + static_cast<std::size_t>(tile.x)] = true;
+        }
+    }
+    // The flat ground, in runs along X. A painted tile makes solid ground even where
+    // there was none. What a plate or block covers is left out.
+    const auto open_ground = [&](std::int32_t x, std::int32_t z) {
+        const auto kind = tile_at(x, z) >> 4U;
+        if (road[static_cast<std::size_t>(z) * 512U + static_cast<std::size_t>(x)]) return false;
+        if (kind == 1U || kind == 6U || kind >= 8U) return building_cells.contains(CityCornerStampMap::key(x, z));
+        return tile_at(x, z) != 0U || alpha24_ground_cell(x, z);
+    };
+    for (std::int32_t z = 0; z < 512; ++z) {
+        for (std::int32_t x = 0; x < 512;) {
+            if (!open_ground(x, z)) { ++x; continue; }
+            const auto start = x;
+            while (x < 512 && open_ground(x, z)) ++x;
+            top(static_cast<float>(start) * unit, static_cast<float>(z) * unit, static_cast<float>(x) * unit,
+                static_cast<float>(z + 1) * unit, base, asphalt);
+        }
+    }
+    box_sides(0.0F, 0.0F, 2048.0F, 136.0F * unit, 0.25F, base, 4U, asphalt);
+    box_sides(0.0F, 152.0F * unit, 2048.0F, 2048.0F, 0.25F, base, 1U, asphalt);
+
+    // The game's own platform by the track, which tiles can replace.
+    const auto curb_at = [&](std::int32_t x, std::int32_t z) { return (tile_at(x, z) >> 4U) == 1U; };
+    const auto platform = [](std::int32_t x, std::int32_t z) { return x >= 490 && x < 498 && z >= 155 && z < 163; };
+    constexpr float plate = 0.0625F * unit;
+    for (std::int32_t z = 1; z <= 510; ++z) {
+        for (std::int32_t x = 1; x <= 510; ++x) {
+            const auto tile = tile_at(x, z);
+            const auto kind = tile >> 4U;
+            if (building_cells.contains(CityCornerStampMap::key(x, z))) continue;
+            const auto x0 = static_cast<float>(x) * unit;
+            const auto z0 = static_cast<float>(z) * unit;
+            const auto x1 = x0 + unit;
+            const auto z1 = z0 + unit;
+            if (tile == 0U || kind == 0U || kind == 7U) {
+                if (!platform(x, z)) continue;
+                const auto concrete = material_of(0U);
+                top(x0, z0, x1, z1, base + plate, concrete);
+                box_sides(x0, z0, x1, z1, base, base + plate, (z == 155 ? 1U : 0U) | (x == 497 ? 2U : 0U) |
+                    (z == 162 ? 4U : 0U) | (x == 490 ? 8U : 0U), concrete);
+                continue;
+            }
+            const auto material = material_of(tile);
+            if (kind == 1U) {
+                top(x0, z0, x1, z1, base + plate, material);
+                box_sides(x0, z0, x1, z1, base, base + plate, (curb_at(x, z - 1) ? 0U : 1U) | (curb_at(x + 1, z) ? 0U : 2U) |
+                    (curb_at(x, z + 1) ? 0U : 4U) | (curb_at(x - 1, z) ? 0U : 8U), material);
+            } else if (kind <= 5U) {
+                // A ramp to the plate's height: low on -Z, +X, +Z or -X.
+                const auto point = [&](float u, float v, float y) {
+                    for (auto turn = 2U; turn < kind; ++turn) { const auto old = u; u = 1.0F - v; v = old; }
+                    return Vec3{x0 + u * unit, base + y * unit, z0 + v * unit};
+                };
+                constexpr int steps = 4;
+                for (int i = 0; i < steps; ++i) {
+                    const auto v0 = static_cast<float>(i) / steps;
+                    const auto v1 = static_cast<float>(i + 1) / steps;
+                    const auto rise = [](float t) { return 0.0625F * t * t * (3.0F - 2.0F * t); };
+                    // Lifted a little, so the low end does not flicker against the ground.
+                    quad({{point(0, v0, rise(v0) + 0.004F), point(1, v0, rise(v0) + 0.004F),
+                        point(1, v1, rise(v1) + 0.004F), point(0, v1, rise(v1) + 0.004F)}}, material, false);
+                }
+            } else if (kind == 6U) {
+                top(x0, z0, x1, z1, base + unit, material);
+                const auto solid = [&](std::int32_t nx, std::int32_t nz) { return (tile_at(nx, nz) >> 4U) == 6U; };
+                box_sides(x0, z0, x1, z1, base, base + unit, (solid(x, z - 1) ? 0U : 1U) | (solid(x + 1, z) ? 0U : 2U) |
+                    (solid(x, z + 1) ? 0U : 4U) | (solid(x - 1, z) ? 0U : 8U), material);
+            } else {
+                // A low wall (8 to 11: -Z, +X, +Z, -X) or a post (12 to 15: the corners,
+                // clockwise from -X -Z), on a plate.
+                top(x0, z0, x1, z1, base + plate, material);
+                box_sides(x0, z0, x1, z1, base, base + plate, 15U, material);
+                constexpr float thick = 0.0625F * unit;
+                const auto turn = kind & 3U;
+                const bool post = kind >= 12U;
+                auto wx0 = x0, wx1 = x1, wz0 = z0, wz1 = z1;
+                if (post ? (turn == 1U || turn == 2U) : turn == 1U) wx0 = x1 - thick;
+                else if (post || turn == 3U) wx1 = x0 + thick;
+                if (post ? turn >= 2U : turn == 2U) wz0 = z1 - thick;
+                else if (post || turn == 0U) wz1 = z0 + thick;
+                const auto high = base + 0.3125F * unit;
+                top(wx0, wz0, wx1, wz1, high, material);
+                box_sides(wx0, wz0, wx1, wz1, base, high, 15U, material);
+            }
+        }
+    }
+    sort_triangles_into_native_material_runs(buffer);
+}
+
 // One landscape chunk's grid at `step` units per sample into `mesh`. Quads under a
 // road, piece or building tile are left out: the tile's top is the ground there, and
 // terrain at the same height flickers against it. A quad is only left out when all
@@ -3238,7 +3417,7 @@ std::optional<CityTerrain> build_city_terrain(
     // CityCornerStampMap::stamp). Buildings and pieces have no ground under them.
     (void)tile_cells;
     auto cell_covered = [&](std::int32_t gx, std::int32_t gz) {
-        return stamps.masked.contains(CityCornerStampMap::key(gx, gz));
+        return sbc_is_alpha24(map.version) ? alpha24_ground_cell(gx, gz) : stamps.masked.contains(CityCornerStampMap::key(gx, gz));
     };
 
     auto min_x = std::numeric_limits<std::int32_t>::max();
@@ -3262,6 +3441,11 @@ std::optional<CityTerrain> build_city_terrain(
     // A new, empty map still has the island: centre it on the island's middle
     // (source sample 640, world 1024, cell 256).
     if (min_x > max_x) min_x = max_x = min_z = max_z = 256;
+    const bool alpha24 = sbc_is_alpha24(map.version);
+    if (alpha24) {
+        min_x = min_z = 0;
+        max_x = max_z = 512;
+    }
 
     // Plenty of padding, so building footprints and road curbs near the edge still
     // stand on solid ground.
@@ -3301,11 +3485,12 @@ std::optional<CityTerrain> build_city_terrain(
     field.city_map = !stamps.disabled;
     // Terrain_RebuildLandTilesRoadPatchesAndChunkCaches only patches city maps.
     for (const auto patch_index : native_city_terrain_patch_indices) {
-        if (stamps.disabled) break;
+        if (stamps.disabled || alpha24) break;
         apply_native_city_terrain_patch(field, expanded_graph, stamps, patch_index);
     }
 
     const auto terrain_height = [&](float world_x, float world_z) {
+        if (alpha24) return alpha24_terrain_height(world_x, world_z);
         if (world_x >= terrain.min_x && world_x <= terrain.max_x &&
             world_z >= terrain.min_z && world_z <= terrain.max_z) {
             const auto sample_x = std::clamp(
@@ -3373,6 +3558,7 @@ std::optional<CityTerrain> build_city_terrain(
     build_terrain_draw_chunks(terrain.mesh);
     terrain.covered_cells.insert(stamps.masked.begin(), stamps.masked.end());
     terrain.city_map = !stamps.disabled;
+    terrain.alpha24 = alpha24;
     return terrain;
 }
 
@@ -3394,7 +3580,7 @@ std::vector<CityTrafficLightPole> build_city_traffic_light_poles(
             static_cast<int>(intersection.street_north >= 0) +
             static_cast<int>(intersection.street_west >= 0) +
             static_cast<int>(intersection.street_east >= 0);
-        if (neighbor_count <= 2) {
+        if (neighbor_count <= 2 && !intersection.alpha24) {
             continue;
         }
 
@@ -4402,10 +4588,12 @@ BuildingRenderBuffer build_terrain_chunk_mesh(const CityTerrain& terrain, float 
     mesh.unit_size = unit_size;
     mesh.material_names.push_back("city_terrain_grass");
     const auto height = [&](float x, float z) {
+        if (terrain.alpha24) return alpha24_terrain_height(x, z);
         return x >= terrain.min_x && x <= terrain.max_x && z >= terrain.min_z && z <= terrain.max_z
             ? terrain_height_at(terrain, x, z) : native_like_city_terrain_height(x, z, terrain.city_map);
     };
     const auto covered = [&](std::int32_t gx, std::int32_t gz) {
+        if (terrain.alpha24) return alpha24_ground_cell(gx, gz);
         return terrain.covered_cells.contains(CityCornerStampMap::key(gx, gz));
     };
     append_terrain_chunk(mesh, chunk_x, chunk_z, std::max(1, step), unit_size, height, covered);
@@ -4728,7 +4916,13 @@ Vec3 native_city_editor_offset_cell(std::int32_t rotation) {
 } // namespace
 
 Vec3 native_city_building_render_origin(const SbcBuilding& placement, float unit_size) {
-    const auto offset = native_city_editor_offset_cell(placement.rotation);
+    auto offset = native_city_editor_offset_cell(placement.rotation);
+    if (placement.footprint.active) {
+        // Each quarter turn moves cell (x, z) to (size_z - 1 - z, x) in the same corner.
+        const auto turns = placement.rotation & 3;
+        offset.x = static_cast<float>(turns == 1 ? placement.footprint.size_z : turns == 2 ? placement.footprint.size_x : 0);
+        offset.z = static_cast<float>(turns == 2 ? placement.footprint.size_z : turns == 3 ? placement.footprint.size_x : 0);
+    }
     return {
         (static_cast<float>(placement.x) + offset.x) * unit_size,
         // Every world cell in the game sits 0.25 above its level (a cell at level L
@@ -4795,6 +4989,7 @@ std::uint64_t city_scene_fingerprint(const SbcMap& map, std::uint64_t building_r
         mix(it.y);
         mix(it.z);
     }
+    mix(static_cast<std::int64_t>(map.alpha24_tiles.revision));
     mix(static_cast<std::int64_t>(map.streets.size()));
     for (const auto& street : map.streets) {
         mix(street.from_intersection);
@@ -4853,6 +5048,7 @@ std::uint64_t city_terrain_fingerprint(const SbcMap& map, std::uint64_t building
         mix(it.y);
         mix(it.z);
     }
+    mix(static_cast<std::int64_t>(map.alpha24_tiles.revision));
     mix(static_cast<std::int64_t>(map.streets.size()));
     for (const auto& street : map.streets) {
         mix(street.from_intersection);
@@ -5105,7 +5301,19 @@ MapScene build_map_scene(const SbcMap& map, const std::vector<const SbbBuilding*
         }
     }
     scene.city_tiles = build_city_tile_cells(graph, corner_stamps, auto_generated);
-    if (fit_game_world) scene.world_fit = fit_to_game_world(scene.city_tiles, graph, map, placement_buildings);
+    const bool alpha24 = sbc_is_alpha24(map.version);
+    std::unordered_set<std::uint64_t> alpha24_buildings;
+    if (alpha24) {
+        alpha24_buildings = alpha24_building_cells(map, placement_buildings);
+        // A painted tile also replaces the ground cell, road included.
+        if (map.alpha24_tiles.bytes && map.alpha24_tiles.bytes->size() == alpha24_tile_bytes) {
+            std::erase_if(scene.city_tiles, [&](const CityTileCell& tile) {
+                return tile.x >= 1 && tile.x <= 510 && tile.z >= 1 && tile.z <= 510 &&
+                    (*map.alpha24_tiles.bytes)[static_cast<std::size_t>(tile.z) * 1024U + static_cast<std::size_t>(tile.x)] != 0;
+            });
+        }
+    }
+    if (fit_game_world && !alpha24) scene.world_fit = fit_to_game_world(scene.city_tiles, graph, map, placement_buildings);
     remove_replaced_city_tiles(scene.city_tiles, map, placement_buildings);
     // The road mesh and its shadow volume only need the tiles, so build them while the
     // terrain builds.
@@ -5115,9 +5323,10 @@ MapScene build_map_scene(const SbcMap& map, const std::vector<const SbbBuilding*
 #else
         std::launch::async,
 #endif
-        [&tiles = std::as_const(scene.city_tiles), unit = scene.unit_size, detail] {
+        [&tiles = std::as_const(scene.city_tiles), &map, &alpha24_buildings, alpha24, unit = scene.unit_size, detail] {
             auto buffer = build_city_tile_render_buffer(tiles, unit);
             if (detail == MapSceneBuild::Complete) bake_shadow_volume(buffer);
+            if (alpha24) append_alpha24_ground(buffer, map, tiles, alpha24_buildings);
             return buffer;
         });
     stamp_city_portal_cells(corner_stamps, map);
@@ -5210,6 +5419,14 @@ MapScene build_map_scene(const SbcMap& map, const std::vector<const SbbBuilding*
     }
     scene.city_tile_buffer = tile_buffer.get();
     scene.city_tile_fingerprint = 1469598103934665603ULL;
+    if (alpha24) {
+        // The ground is part of this mesh, and buildings cut holes in its tiles.
+        std::uint64_t holes = 0;
+        for (const auto cell : alpha24_buildings) holes += (cell ^ (cell >> 29U)) * 0x9e3779b97f4a7c15ULL;
+        for (const auto value : {map.alpha24_tiles.revision, holes}) {
+            scene.city_tile_fingerprint = (scene.city_tile_fingerprint ^ value) * 1099511628211ULL;
+        }
+    }
     for (const auto& tile : scene.city_tiles) {
         for (const auto value : {static_cast<std::uint64_t>(static_cast<std::uint32_t>(tile.x)),
                  static_cast<std::uint64_t>(static_cast<std::uint32_t>(tile.y)),

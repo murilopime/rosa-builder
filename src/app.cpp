@@ -1755,6 +1755,7 @@ SbcBuilding city_building_placement_at(const EditorProject& project, const Edito
     placement.y = point.y + static_cast<std::int32_t>(tmpl.data.anchor_y);
     placement.z = point.z;
     placement.rotation = ui.place_building_rotation & 3;
+    if (project_is_alpha24(project)) sync_alpha24_placement(project, placement);
     const auto bounds = city_building_bounds(placement, tmpl.data, unit);
     placement.x -= static_cast<std::int32_t>(std::lround(((bounds.min.x + bounds.max.x) * 0.5F - point.x * unit) / unit));
     placement.z -= static_cast<std::int32_t>(std::lround(((bounds.min.z + bounds.max.z) * 0.5F - point.z * unit) / unit));
@@ -2260,12 +2261,51 @@ std::optional<std::pair<std::size_t, std::size_t>> find_or_add_city_block(SbcMap
     return std::pair{map.city_blocks.size() - 1U, std::size_t{0}};
 }
 
+std::uint8_t alpha24_brush_tile(const EditorUi& ui) {
+    const auto& chosen = alpha24_ground_kinds[std::min(ui.ground_kind, alpha24_ground_kinds.size() - 1U)];
+    if (chosen.kind == 0) return 0;
+    // The game always draws flat asphalt, whatever its material.
+    if (chosen.kind == 7) return 0x71;
+    const auto kind = chosen.kind + (chosen.turns ? static_cast<unsigned>(ui.selected_piece_rotation & 3U) : 0U);
+    return static_cast<std::uint8_t>((kind << 4U) | static_cast<unsigned>(std::clamp(ui.ground_material, 0, 2)));
+}
+
+void sync_alpha24_placement(const EditorProject& project, SbcBuilding& placement) {
+    const auto* asset = find_building_asset(project, placement.name);
+    placement.y = alpha24_city_level;
+    placement.footprint.active = true;
+    placement.footprint.size_x = asset ? static_cast<std::int32_t>(asset->data.size_x) : 0;
+    placement.footprint.size_z = asset ? static_cast<std::int32_t>(asset->data.size_y) : 0;
+}
+
+void sync_alpha24_city(EditorProject& project) {
+    if (!project_is_alpha24(project)) return;
+    for (auto& intersection : project.city->data.intersections) intersection.y = alpha24_city_level;
+    // The sizes by name, so a map with many copies looks each building up once.
+    std::unordered_map<std::string_view, const SbbBuilding*> assets;
+    for (auto& placement : project.city->data.buildings) {
+        const auto [found, added] = assets.try_emplace(placement.name, nullptr);
+        if (added) {
+            const auto* asset = find_building_asset(project, placement.name);
+            found->second = asset ? &asset->data : nullptr;
+        }
+        placement.y = alpha24_city_level;
+        placement.footprint.active = true;
+        placement.footprint.size_x = found->second ? static_cast<std::int32_t>(found->second->size_x) : 0;
+        placement.footprint.size_z = found->second ? static_cast<std::int32_t>(found->second->size_y) : 0;
+    }
+}
+
 std::string piece_brush_mesh_name(const EditorProject& project, const EditorUi& ui) {
     if (ui.place_piece_solid || project.blocks.empty()) return {};
     return project.blocks[std::min(ui.place_piece_mesh, project.blocks.size() - 1U)].name;
 }
 
 void set_city_piece_voxel(EditorProject& project, EditorUi& ui, CityGridPoint point) {
+    if (project_is_alpha24(project)) {
+        if (set_alpha24_tile(project.city->data, point.x, point.z, alpha24_brush_tile(ui))) ui.city_dirty = true;
+        return;
+    }
     if (!project.city || project.city->data.version < 11 || (project.blocks.empty() && !ui.place_piece_solid)) return;
     auto& map = project.city->data;
     const auto block = find_or_add_city_block(map, piece_brush_mesh_name(project, ui), ui.place_piece_textures);
@@ -5594,6 +5634,7 @@ int run_editor_app() {
                         if (!project->city->data.streets.empty()) {
                             selected_street = std::min(ui.selected_city_street, project->city->data.streets.size() - 1U);
                         }
+                        sync_alpha24_city(*project);
                         const auto scene_fingerprint = city_scene_fingerprint(project->city->data, project->city_building_revision);
                         project->city_scene_current_fingerprint = scene_fingerprint;
                         // Hide erased or changed road cells on this frame. A small
@@ -5795,7 +5836,7 @@ int run_editor_app() {
                         if (ui.city_tool == CityTool::Piece) {
                             if (const auto cell = city_placement_point_under_mouse(*project, ui, camera, viewport_mouse_pos, last_viewport_size, true)) {
                                 // The piece as it will look: its mesh with the brush's textures.
-                                draw_piece_preview(*project, piece_brush_mesh_name(*project, ui), ui.place_piece_textures,
+                                if (!project_is_alpha24(*project)) draw_piece_preview(*project, piece_brush_mesh_name(*project, ui), ui.place_piece_textures,
                                     {cell->x * city_scene.unit_size, cell->y * city_scene.unit_size + 0.25F, cell->z * city_scene.unit_size},
                                     static_cast<std::int32_t>(ui.selected_piece_rotation & 3U));
                                 draw_piece_ghost(nullptr, *cell, static_cast<std::int32_t>(ui.selected_piece_rotation & 3U));

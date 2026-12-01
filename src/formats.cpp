@@ -4,6 +4,7 @@
 #include <bit>
 
 #include <algorithm>
+#include <atomic>
 #include <chrono>
 #include <cmath>
 #include <fstream>
@@ -1057,6 +1058,7 @@ void write_file_bytes(const std::filesystem::path& path, const std::vector<std::
 }
 
 namespace {
+std::atomic<std::uint64_t> alpha24_tile_revision{};
 SbbBuilding parse_sbb_alpha24(const std::vector<std::uint8_t>& bytes);
 }
 
@@ -1182,8 +1184,9 @@ SbcMap parse_sbc(const std::vector<std::uint8_t>& bytes) {
     if (sbc_is_alpha24(map.version)) {
         reader.records(offset, 1, alpha24_tile_bytes, "SBC ground tiles");
         const auto begin = bytes.begin() + static_cast<std::ptrdiff_t>(offset);
-        map.alpha24_tiles.bytes = std::make_shared<const std::vector<std::uint8_t>>(
+        map.alpha24_tiles.bytes = std::make_shared<std::vector<std::uint8_t>>(
             begin, begin + static_cast<std::ptrdiff_t>(alpha24_tile_bytes));
+        map.alpha24_tiles.revision = ++alpha24_tile_revision;
         offset += alpha24_tile_bytes;
     }
 
@@ -1203,6 +1206,10 @@ SbcMap parse_sbc(const std::vector<std::uint8_t>& bytes) {
         offset += 0x50;
     }
     if (sbc_is_alpha24(map.version) && offset != reader.size()) throw std::runtime_error("SBC has data after its end");
+    if (sbc_is_alpha24(map.version)) {
+        for (auto& intersection : map.intersections) intersection.y = alpha24_city_level;
+        for (auto& building : map.buildings) building.y = alpha24_city_level;
+    }
 
     if (sbc_has_city_blocks(map.version)) {
         const auto city_block_count = reader.u32(offset);
@@ -2430,6 +2437,19 @@ SbbBuilding parse_sbb_alpha24(const std::vector<std::uint8_t>& bytes) {
 }
 } // namespace
 
+bool set_alpha24_tile(SbcMap& map, std::int32_t x, std::int32_t z, std::uint8_t value) {
+    auto& tiles = map.alpha24_tiles;
+    if (x < 1 || z < 1 || x > 510 || z > 510 || !tiles.bytes || tiles.bytes->size() != alpha24_tile_bytes) return false;
+    const auto index = static_cast<std::size_t>(z) * 1024U + static_cast<std::size_t>(x);
+    if ((*tiles.bytes)[index] == value) return true;
+    // A worker may have just let go of its copy; see its reads as done before writing.
+    if (tiles.bytes.use_count() != 1) tiles.bytes = std::make_shared<std::vector<std::uint8_t>>(*tiles.bytes);
+    else std::atomic_thread_fence(std::memory_order_acquire);
+    (*std::const_pointer_cast<std::vector<std::uint8_t>>(tiles.bytes))[index] = value;
+    tiles.revision = ++alpha24_tile_revision;
+    return true;
+}
+
 bool alpha24_file_name_valid(const std::string& name) {
     // The game rejects folders in names and builds the path in a 64-byte buffer.
     return !name.empty() && name.size() <= 44 && name.find_first_of("/\\:") == std::string::npos &&
@@ -2556,10 +2576,13 @@ std::vector<std::uint8_t> rebuild_sbc_alpha24(const SbcMap& map, const std::vect
     bytes.reserve(alpha24_tile_bytes + 0x10000);
     append_u32(bytes, 6);
     append_u32(bytes, static_cast<std::uint32_t>(map.intersections.size()));
-    for (const auto& intersection : map.intersections) {
-        append_i32(bytes, intersection.x);
-        append_i32(bytes, intersection.y);
-        append_i32(bytes, intersection.z);
+    // The Y values mean nothing to the game. Keep the ones the file had, so saving does
+    // not change them; new records get what the game's editor writes.
+    const auto old_intersections = old_streets == 0 ? 0U : (old_streets - 12) / 12;
+    for (std::size_t i = 0; i < map.intersections.size(); ++i) {
+        append_i32(bytes, map.intersections[i].x);
+        append_i32(bytes, i < old_intersections ? BinaryReader{source}.i32(8 + i * 12 + 4) : 0);
+        append_i32(bytes, map.intersections[i].z);
     }
     append_u32(bytes, static_cast<std::uint32_t>(map.streets.size()));
     for (std::size_t i = 0; i < map.streets.size(); ++i) {
@@ -2595,7 +2618,7 @@ std::vector<std::uint8_t> rebuild_sbc_alpha24(const SbcMap& map, const std::vect
         append_alpha24_name(bytes, source,
             i < old_building_count ? std::optional<std::size_t>{old_buildings + i * 0x50} : std::nullopt, 0x40, building.name);
         append_i32(bytes, building.x);
-        append_i32(bytes, building.y);
+        append_i32(bytes, i < old_building_count ? BinaryReader{source}.i32(old_buildings + i * 0x50 + 0x44) : alpha24_city_level);
         append_i32(bytes, building.z);
         // The game turns a building only for positive values.
         append_i32(bytes, ((building.rotation % 4) + 4) % 4);

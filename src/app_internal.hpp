@@ -1084,6 +1084,10 @@ struct EditorUi {
     std::size_t selected_buildblock_layer{};
     // The active tool in each editor, set by the toolbar on the left of the viewport.
     CityTool city_tool{CityTool::Select};
+    // The Alpha 24 ground brush: an alpha24_ground_kinds index and a material
+    // (0 concrete, 1 asphalt, 2 grass).
+    std::size_t ground_kind{1};
+    int ground_material{};
     CitySelectionKind city_selection{CitySelectionKind::None};
     // Multi-selection of things you can place (buildings and piece portals). The single
     // active selection (selected_city_building / selected_portal) is always the last
@@ -1716,6 +1720,24 @@ std::string explain_problem(const std::string& error);
 void draw_load_problems(EditorProject& project, EditorUi& ui, std::string& status);
 void draw_load_problems_window(EditorProject& project, EditorUi& ui, std::string& status);
 void promote_city(EditorProject& project);
+inline bool project_is_alpha24(const EditorProject& project) {
+    return project.city && sbc_is_alpha24(project.city->data.version);
+}
+// What the Alpha 24 ground brush can paint. Turned kinds use the next three numbers for
+// the other directions.
+struct Alpha24GroundKind {
+    const char* name;
+    std::uint8_t kind;
+    bool turns;
+};
+inline constexpr std::array<Alpha24GroundKind, 7> alpha24_ground_kinds{{
+    {"Nothing (clear)", 0, false}, {"Sidewalk", 1, false}, {"Ramp to sidewalk", 2, true}, {"Solid block", 6, false},
+    {"Flat asphalt", 7, false}, {"Low wall", 8, true}, {"Corner post", 12, true},
+}};
+std::uint8_t alpha24_brush_tile(const EditorUi& ui);
+// Keeps an Alpha 24 city's fixed heights, and gives its placements their building's size.
+void sync_alpha24_city(EditorProject& project);
+void sync_alpha24_placement(const EditorProject& project, SbcBuilding& placement);
 CsxArchive project_archive(const EditorProject& project);
 // project_archive in steps, so the archive window can fill in over several frames
 // and show progress: begin, then every step from 0 to the count, then finish.
