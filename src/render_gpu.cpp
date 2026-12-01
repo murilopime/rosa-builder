@@ -145,7 +145,7 @@ bool web_hdr_targets() {
 
 RenderTexture2D load_game_render_texture(int width, int height) {
     auto target = LoadRenderTexture(width, height);
-    if (target.id == 0U) throw std::runtime_error("Could not allocate Pafta viewport framebuffer");
+    if (target.id == 0U) throw std::runtime_error("Could not allocate Rosa Builder viewport framebuffer");
 
 #ifdef __EMSCRIPTEN__
     const bool hdr = web_hdr_targets();
@@ -196,7 +196,7 @@ RenderTexture2D load_game_render_texture(int width, int height) {
         UnloadTexture(direct_light);
         UnloadRenderTexture(display);
         UnloadRenderTexture(target);
-        throw std::runtime_error("Pafta viewport render target is incomplete (" +
+        throw std::runtime_error("Rosa Builder viewport render target is incomplete (" +
             std::to_string(width) + "x" + std::to_string(height) + ")");
     }
     game_render_resources()[target.id] = {packed_depth, shadow_factor, display, direct_light};

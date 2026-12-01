@@ -1,8 +1,7 @@
-# Pafta documentation
+# Rosa Builder documentation
 
 ## Using the editor
 
-- [Downloading](../README.md#artifact-builds): beta archives and what they include.
 - [Building](../README.md#building): platform requirements and build commands.
 - [Using](USAGE.md#open-a-map): opening a map folder.
 - [Edit and save](USAGE.md#edit-and-save): controls, save outputs, and precautions.
@@ -12,11 +11,9 @@
 
 ## Changing the editor
 
-- [Development](../README.md#development): CI, quality checks, coverage, and profiling.
 - [CONTRIBUTING](../CONTRIBUTING.md) and the [style guide](../STYLE_GUIDE.md).
 - [Beta release record](BETA_RELEASE.md): checks done, release work left, and current limits.
 - [File formats](file_formats/README.md): the byte layouts and save behavior in `src/formats.cpp`.
-- [AI disclosure](../README.md#ai-disclosure): how AI helped build Pafta and the author's responsibility for the result.
 - [License](../README.md#license) and [third-party notices](../THIRD_PARTY_NOTICES.md).
 
 ## Slop

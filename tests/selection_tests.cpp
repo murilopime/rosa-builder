@@ -270,6 +270,53 @@ void test_move_junction() {
         map.intersections[1].y == 1 && map.intersections[2].y == 1 && map.intersections[0].x == 0, "moving a road did not move both its junctions");
 }
 
+// Moving a road alone leaves the roads it meets where they are.
+void test_move_road_alone() {
+    const auto has = [](const SbcMap& map, int x0, int z0, int x1, int z1) {
+        return std::ranges::any_of(map.streets, [&](const SbcStreet& road) {
+            const auto& a = map.intersections.at(static_cast<std::size_t>(road.from_intersection));
+            const auto& b = map.intersections.at(static_cast<std::size_t>(road.to_intersection));
+            return a.x == x0 && a.z == z0 && b.x == x1 && b.z == z1;
+        });
+    };
+    // An avenue W-A-B-E, with roads across it at A and B.
+    SbcMap grid; grid.version = 6;
+    grid.intersections = {{0, 0, 6, 40}, {1, 40, 6, 40}, {2, 80, 6, 40}, {3, 120, 6, 40},
+        {4, 40, 6, 0}, {5, 40, 6, 80}, {6, 80, 6, 0}, {7, 80, 6, 80}};
+    grid.streets = {{0, 0, 1, 0, 2, 2, "avenue"}, {1, 1, 2, 0, 2, 2, "avenue"}, {2, 2, 3, 0, 2, 2, "avenue"},
+        {3, 4, 1, 0, 2, 2, "a"}, {4, 1, 5, 0, 2, 2, "a"}, {5, 6, 2, 0, 2, 2, "b"}, {6, 2, 7, 0, 2, 2, "b"}};
+    auto map = grid;
+    require(move_city_road_alone(map, 1, 0, 12), "moving a road alone was refused");
+    require(has(map, 0, 40, 40, 40) && has(map, 80, 40, 120, 40), "moving a road alone moved the roads in line with it");
+    require(has(map, 40, 52, 80, 52) && !has(map, 40, 40, 80, 40), "the road did not move alone");
+    require(has(map, 40, 0, 40, 40) && has(map, 40, 40, 40, 52) && has(map, 40, 52, 40, 80) && has(map, 80, 52, 80, 80) &&
+        map.streets.size() == 9U, "the moved road did not join the roads it landed on");
+    require(map.streets.back().name == "avenue" && map.streets.back().index == 8U, "the moved road is not last");
+    // Moving it on takes the junctions it made with it, and back restores the roads.
+    require(move_city_road_alone(map, 8, 0, 8) && map.streets.size() == 9U && map.intersections.size() == 10U && has(map, 40, 40, 40, 60),
+        "moving a road again left junctions behind");
+    require(move_city_road_alone(map, 8, 0, -20) && map.streets.size() == 7U && map.intersections.size() == 8U, "moving a road back did not restore the city");
+    for (const auto& road : grid.streets) {
+        const auto& a = grid.intersections[static_cast<std::size_t>(road.from_intersection)];
+        const auto& b = grid.intersections[static_cast<std::size_t>(road.to_intersection)];
+        require(has(map, a.x, a.z, b.x, b.z), "moving a road back changed another road");
+    }
+    map = grid;
+    require(!move_city_road_alone(map, 1, 20, 0) && !move_city_road_alone(map, 1, 0, 1) && !move_city_road_alone(map, 99, 4, 0) &&
+        map.streets == grid.streets && map.intersections == grid.intersections, "a move over another road, or one cell off a junction, was applied");
+    // A corner stretches, and a road moved away from everything comes loose.
+    SbcMap corner; corner.version = 6;
+    corner.intersections = {{0, 0, 6, 0}, {1, 40, 6, 0}, {2, 40, 6, 40}};
+    corner.streets = {{0, 0, 1, 0, 2, 2, "east"}, {1, 1, 2, 0, 2, 2, "south"}};
+    map = corner;
+    require(move_city_road_alone(map, 0, 0, 10) && map.streets.size() == 2U && has(map, 0, 10, 40, 10) && has(map, 40, 10, 40, 40),
+        "a corner did not stretch");
+    map = corner;
+    require(!move_city_road_alone(map, 0, 0, 39) && map.intersections == corner.intersections, "a corner collapsed a road");
+    map = corner;
+    require(move_city_road_alone(map, 0, 100, 200) && has(map, 100, 200, 140, 200) && has(map, 40, 0, 40, 40), "a road did not come loose");
+}
+
 // The road edit preview finds the tiles a new road adds, and the ones it lays over a
 // road that stays as it is.
 void test_road_edit_overlaps() {
@@ -438,6 +485,7 @@ int main() {
         test_additive_active_object();
         test_erase_hover_preserves_previous_group();
         test_move_junction();
+        test_move_road_alone();
         test_road_edit_overlaps();
         test_pick_junction_from_above();
         test_paint_wall_side();

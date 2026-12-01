@@ -1,6 +1,6 @@
 @echo off
 rem SPDX-License-Identifier: GPL-2.0-only
-rem Builds Pafta on Windows with Visual Studio 2022 (the C++ desktop workload).
+rem Builds Rosa Builder on Windows with Visual Studio 2022 (the C++ desktop workload).
 rem Run from a Developer Command Prompt or Developer PowerShell:
 rem
 rem   build.bat            debug build (build\dev-msvc)
@@ -34,7 +34,7 @@ if not exist build\dev-msvc\CMakeCache.txt (
 )
 cmake --build build\dev-msvc --config %config% --parallel || exit /b 1
 
-if /i "%mode%"=="run" start "" build\dev-msvc\Debug\pafta.exe
+if /i "%mode%"=="run" start "" build\dev-msvc\Debug\RosaBuilder.exe
 if /i "%mode%"=="test" ctest --test-dir build\dev-msvc -C Debug --output-on-failure || exit /b 1
-if /i "%mode%"=="release" echo Built build\dev-msvc\Release\pafta.exe
+if /i "%mode%"=="release" echo Built build\dev-msvc\Release\RosaBuilder.exe
 exit /b 0

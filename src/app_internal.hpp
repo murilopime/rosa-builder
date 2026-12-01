@@ -1118,6 +1118,7 @@ struct EditorUi {
     std::optional<std::size_t> node_drag;
     Vector2 node_drag_mouse{};
     std::optional<CityGridPoint> node_drag_target;
+    bool move_connected_roads{}; // dragging a road also moves the roads it meets
     std::optional<std::size_t> road_drag; // set when the drag moves a whole road; node_drag is then its first junction
     GizmoAxis node_drag_axis{GizmoAxis::MoveXZ}; // the gizmo handle, or MoveXZ when the crossing itself was grabbed
     BuildingTool building_tool{BuildingTool::Select};
@@ -1805,6 +1806,8 @@ bool move_city_junction(SbcMap& map, std::size_t node, std::int32_t dx, std::int
 bool move_city_junction_to(SbcMap& map, std::size_t node, CityGridPoint target);
 // Moves a road, both its junctions, by dx/dy/dz cells, under move_city_junction's rules.
 bool move_city_road(SbcMap& map, std::size_t street_index, std::int32_t dx, std::int32_t dy, std::int32_t dz);
+// Moves one road over the ground, leaving the roads it meets. It ends up last in map.streets.
+bool move_city_road_alone(SbcMap& map, std::size_t street_index, std::int32_t dx, std::int32_t dz);
 // Wall type painting: the cell side (0 N, 1 E, 2 S, 3 W) a click sets, and setting it
 // to ui.paint_code (adding an empty neighbour cell record when the side is stored there).
 int building_pick_side(const SbbBuilding& building, const BuildingFacePick& pick);

@@ -33,7 +33,7 @@ On Windows, use the `dev-msvc` preset. Format, scene, editor-state, export, and 
 
 For LLVM source coverage, run `bash tests/coverage.sh` with Clang and matching `llvm-profdata` and `llvm-cov` on your path. The reports and HTML go in `build/coverage/`. CI requires 75% line and 70% branch coverage on the four CPU core files, and 75% line and 50% branch coverage on the glTF exporter. These are floors, not a correctness score. Read missed branches and test decision combinations in the function you changed. The Save/history report is separate; UI and GPU changes still need checking in the app itself.
 
-The `quality` preset builds the native tests with AddressSanitizer and UndefinedBehaviorSanitizer, rejects compiler warnings in Pafta code, and adds four 15-second parser fuzz tests. Use a full Clang installation with libFuzzer; [README.md](README.md#development) gives the commands and the macOS toolchain note. Run `bash tests/check_cpp.sh` after building to check the CPU parsing, state, scene, Save, and export paths with clang-tidy. Keep sanitizer errors fatal. A parser fuzzer catches only the `runtime_error` used to reject external input; it must not hide allocation failures or other unexpected exceptions.
+The `quality` preset builds the native tests with AddressSanitizer and UndefinedBehaviorSanitizer, rejects compiler warnings in Pafta code, and adds four 15-second parser fuzz tests. Use a full Clang installation with libFuzzer; configure with `cmake --preset quality`, build with `cmake --build --preset quality --parallel`, and test with `ctest --preset quality`. Run `bash tests/check_cpp.sh` after building to check the CPU parsing, state, scene, Save, and export paths with clang-tidy. Keep sanitizer errors fatal. A parser fuzzer catches only the `runtime_error` used to reject external input; it must not hide allocation failures or other unexpected exceptions.
 
 When fixing a boundary check, try the opposite comparison in a temporary source copy and confirm that a relevant test fails. [Jason Turner's mutation-testing example](https://www.youtube.com/watch?v=lhcXAnNgzlo) explains why this is useful. Do this for a specific risky rule rather than mutating the whole application on every build. If a fuzzer finds a crash, reduce its input and add a deterministic regression test before fixing it.
 
@@ -53,7 +53,5 @@ Work on copies of maps you care about. Desktop Save prepares `city2.sbc`, `test.
 When you change a parsed field or a writer, update its format page in the same change. Write down which versions work and how saving behaves, then list what is still unknown. A short code comment can name the game function or byte offset behind a rule that isn't obvious. Put the longer research in `docs/`.
 
 ## AI help
-
-The [README's AI disclosure](README.md#ai-disclosure) describes how AI helped build Pafta and the ongoing review of that code.
 
 You can use AI tools, but you are responsible for the result. If an AI tool helped a lot with code, tests, research, or writing, say so in your summary. Say which parts it helped make and which checks you ran yourself. An AI's explanation is not evidence of how the game's files work, and a generated test only proves what it actually ran.

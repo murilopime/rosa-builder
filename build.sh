@@ -1,6 +1,6 @@
 #!/usr/bin/env sh
 # SPDX-License-Identifier: GPL-2.0-only
-# Builds Pafta on macOS and Linux. Run from anywhere:
+# Builds Rosa Builder on macOS and Linux. Run from anywhere:
 #
 #   ./build.sh            debug build (build/dev)
 #   ./build.sh run        debug build, then start the editor
@@ -34,13 +34,13 @@ case "${1:-debug}" in
     debug|run|test)
         configure build/dev -DCMAKE_BUILD_TYPE=Debug -DPAFTA_BUILD_TESTS=ON
         cmake --build build/dev --parallel "$jobs"
-        if [ "${1:-}" = "run" ]; then exec ./build/dev/pafta; fi
+        if [ "${1:-}" = "run" ]; then exec ./build/dev/RosaBuilder; fi
         if [ "${1:-}" = "test" ]; then ctest --test-dir build/dev --output-on-failure; fi
         ;;
     release)
         configure build/release -DCMAKE_BUILD_TYPE=Release -DPAFTA_BUILD_TESTS=OFF
         cmake --build build/release --parallel "$jobs"
-        echo "Built build/release/pafta"
+        echo "Built build/release/RosaBuilder"
         ;;
     web)
         command -v emcmake >/dev/null 2>&1 || { echo "Activate Emscripten first (emcmake not found)" >&2; exit 1; }

@@ -218,7 +218,7 @@ GltfExportPtr build_gltf_export(
     job->path = gltf_path;
     auto& model = job->model;
     model.asset.version = "2.0";
-    model.asset.generator = "Pafta " PAFTA_VERSION;
+    model.asset.generator = "Rosa Builder " PAFTA_VERSION;
     tinygltf::Mesh mesh;
     mesh.name = gltf_path.stem().string();
 

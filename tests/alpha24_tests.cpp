@@ -294,6 +294,40 @@ void test_folder(const fs::path& game) {
     save(project, ui, data, status);
     require(folder_files(data) == original, "undoing a building edit did not restore the same bytes");
 
+    // Moving any road sideways alone leaves every other road in its direction alone.
+    const auto before_moves = project.city->data;
+    std::size_t moves = 0;
+    for (std::size_t i = 0; i < before_moves.streets.size(); ++i) {
+        const auto cells = [](const SbcMap& map, bool along_x) {
+            std::multiset<std::pair<int, int>> out;
+            for (const auto& street : map.streets) {
+                const auto& a = map.intersections.at(static_cast<std::size_t>(street.from_intersection));
+                const auto& b = map.intersections.at(static_cast<std::size_t>(street.to_intersection));
+                require((a.x == b.x) != (a.z == b.z) && a.x <= b.x && a.z <= b.z, "a moved road is not straight");
+                if ((a.z == b.z) != along_x) continue;
+                for (int p = along_x ? a.x : a.z; p < (along_x ? b.x : b.z); ++p) out.insert({along_x ? a.z : a.x, p});
+            }
+            return out;
+        };
+        const auto& a = before_moves.intersections.at(static_cast<std::size_t>(before_moves.streets[i].from_intersection));
+        const auto& b = before_moves.intersections.at(static_cast<std::size_t>(before_moves.streets[i].to_intersection));
+        const bool along_x = a.z == b.z;
+        for (const int by : {-12, -3, 3, 12, 40}) {
+            auto map = before_moves;
+            if (!move_city_road_alone(map, i, along_x ? 0 : by, along_x ? by : 0)) continue;
+            ++moves;
+            auto expected = cells(before_moves, along_x);
+            for (int p = along_x ? a.x : a.z; p < (along_x ? b.x : b.z); ++p) {
+                const auto line = along_x ? a.z : a.x;
+                expected.erase(expected.find({line, p}));
+                expected.insert({line + by, p});
+            }
+            require(cells(map, along_x) == expected, "moving a road alone changed the roads in line with it");
+            require(parse_sbc(rebuild_sbc_alpha24(map, original.at("city.sbc"))).streets.size() == map.streets.size(), "moved road not written");
+        }
+    }
+    std::cout << moves << " road moves checked." << char(10);
+
     set_city_piece_voxel(project, ui, {400, 6, 400});
     require(ui.city_dirty && (*project.city->data.alpha24_tiles.bytes)[400 * 1024 + 400] == 0x10, "paint tool");
     save(project, ui, data, status);

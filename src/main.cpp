@@ -356,49 +356,49 @@ int main(int argc, char** argv) {
         const std::string_view command{argv[1]};
         if (command == "--dump-sbb-cell") {
             if (argc != 4) {
-                throw std::runtime_error("usage: pafta --dump-sbb-cell <file.sbb> <cell-index>");
+                throw std::runtime_error("usage: RosaBuilder --dump-sbb-cell <file.sbb> <cell-index>");
             }
             return dump_sbb_cell_command(argv[2], parse_index(argv[3], "cell index"));
         }
         if (command == "--dump-sbc-building") {
             if (argc != 4) {
-                throw std::runtime_error("usage: pafta --dump-sbc-building <file.sbc> <building-index>");
+                throw std::runtime_error("usage: RosaBuilder --dump-sbc-building <file.sbc> <building-index>");
             }
             return dump_sbc_building_command(argv[2], parse_index(argv[3], "building index"));
         }
         if (command == "--dump-sbl-word") {
             if (argc != 4) {
-                throw std::runtime_error("usage: pafta --dump-sbl-word <file.sbl> <word-index>");
+                throw std::runtime_error("usage: RosaBuilder --dump-sbl-word <file.sbl> <word-index>");
             }
             return dump_sbl_word_command(argv[2], parse_index(argv[3], "word index"));
         }
         if (command == "--dump-sbl-layer") {
             if (argc != 4) {
-                throw std::runtime_error("usage: pafta --dump-sbl-layer <file.sbl> <layer-index>");
+                throw std::runtime_error("usage: RosaBuilder --dump-sbl-layer <file.sbl> <layer-index>");
             }
             return dump_sbl_layer_command(argv[2], parse_index(argv[3], "layer index"));
         }
         if (command == "--set-sbb-cell") {
             if (argc != 7) {
-                throw std::runtime_error("usage: pafta --set-sbb-cell <input.sbb> <cell-index> <field> <value> <output.sbb>");
+                throw std::runtime_error("usage: RosaBuilder --set-sbb-cell <input.sbb> <cell-index> <field> <value> <output.sbb>");
             }
             return set_sbb_cell_command(argv[2], parse_index(argv[3], "cell index"), argv[4], parse_u32(argv[5], "field value"), argv[6]);
         }
         if (command == "--set-sbc-building") {
             if (argc != 7) {
-                throw std::runtime_error("usage: pafta --set-sbc-building <input.sbc> <building-index> <field> <value> <output.sbc>");
+                throw std::runtime_error("usage: RosaBuilder --set-sbc-building <input.sbc> <building-index> <field> <value> <output.sbc>");
             }
             return set_sbc_building_command(argv[2], parse_index(argv[3], "building index"), argv[4], argv[5], argv[6]);
         }
         if (command == "--set-sbl-word") {
             if (argc != 6) {
-                throw std::runtime_error("usage: pafta --set-sbl-word <input.sbl> <word-index> <value> <output.sbl>");
+                throw std::runtime_error("usage: RosaBuilder --set-sbl-word <input.sbl> <word-index> <value> <output.sbl>");
             }
             return set_sbl_word_command(argv[2], parse_index(argv[3], "word index"), parse_u32(argv[4], "word value"), argv[5]);
         }
         if (command == "--set-sbl-layer-portal") {
             if (argc != 6) {
-                throw std::runtime_error("usage: pafta --set-sbl-layer-portal <input.sbl> <layer-index> <portal-type> <output.sbl>");
+                throw std::runtime_error("usage: RosaBuilder --set-sbl-layer-portal <input.sbl> <layer-index> <portal-type> <output.sbl>");
             }
             return set_sbl_layer_portal_command(argv[2], parse_index(argv[3], "layer index"), parse_u32(argv[4], "portal type"), argv[5]);
         }
@@ -409,7 +409,7 @@ int main(int argc, char** argv) {
         }
         return print_file_summary(argv[1]);
     } catch (const std::exception& error) {
-        std::cerr << "pafta: " << error.what() << '\n';
+        std::cerr << "RosaBuilder: " << error.what() << '\n';
         return 1;
     }
 }

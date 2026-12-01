@@ -1,35 +1,35 @@
-# Using Pafta
+# Using Rosa Builder
 
 Always backup your maps and work with copies of your maps, and test saved maps in Sub Rosa before sharing them. The editor preview can differ from the game. Build and download instructions are in the [README](../README.md).
 
 ## Version compatibility and limitations
 
-Pafta is made for Sub Rosa 0.38. Broader backward compatibility with older game versions is planned. Some older file formats already load, but that does not guarantee that a saved map will work in the game version it came from.
+Rosa Builder is made for Sub Rosa Alpha 24 ([what it supports](file_formats/alpha24.md)); it can still open Sub Rosa 0.38 maps, which the rest of this guide describes. Broader backward compatibility with older game versions is planned. Some older file formats already load, but that does not guarantee that a saved map will work in the game version it came from.
 
 | File | Formats currently read |
 | --- | --- |
-| `.sbb` building | Versions 12-14. Version 12 has no anchor field, so Pafta uses `(4, 4, 4)`. |
+| `.sbb` building | Versions 12-14. Version 12 has no anchor field, so Rosa Builder uses `(4, 4, 4)`. |
 | `.sbc` city map | Versions 7-12. Older layouts are read according to their version. |
 | `.sbl` block | Versions 1-2. |
 | `.sbl` buildblock | The layer-based layout described in the [SBL format notes](file_formats/sbl.md). Its header values are not fully understood. |
 | `.csx` archive | The directory layout described in the [CSX format notes](file_formats/csx.md). Archived SBB and SBL entries can use a container marker instead of the loose-file version. |
 
-These are file-format numbers, not Sub Rosa release numbers. SBB and SBC versions outside the listed ranges are rejected. If a building or block cannot be parsed, Pafta can still open the map for inspection, but Save stays disabled until the broken asset is fixed or removed and the map is reopened. An unreadable city file or archive can prevent the map from opening.
+These are file-format numbers, not Sub Rosa release numbers. SBB and SBC versions outside the listed ranges are rejected. If a building or block cannot be parsed, Rosa Builder can still open the map for inspection, but Save stays disabled until the broken asset is fixed or removed and the map is reopened. An unreadable city file or archive can prevent the map from opening.
 
 Loading an older file does not mean Save preserves its original format. Older city maps with district cells keep their version until you accept a Piece edit that upgrades them; other city maps save as version 12. Full block writes use SBL version 2, and map Save rebuilds `test.csx`. Keep the original files and test saved maps in Sub Rosa 0.38. Compatibility with earlier game versions is not guaranteed.
 
 ## Open a map
 
 1. Make a copy of the map folder you want to edit.
-2. Start Pafta. In the browser, open the editor's web page.
+2. Start Rosa Builder. In the browser, open the editor's web page.
 3. Choose File -> Open map folder and select the copied folder, or drag the folder onto the editor. In the browser, you can also use the Open map folder button.
 
 To start from nothing, use File -> New map (desktop only). It writes an empty `city2.sbc` into a new folder and opens it. It can copy the open map's blocks, buildings, buildblocks, textures and `test.csx`. Round terrain names the folder `round`, because the game only uses that terrain for a folder with that name.
 4. Choose whether the archive or loose files should win when both contain the same asset. Then wait for loading to finish. The map opens in the City view. Check any loading errors before editing; a building or block that failed to load can disable Save.
 
-Select the whole map folder, not an individual file. Pafta reads `city2.sbc`, loose assets in `building/`, `block/`, and `buildblock/`, and assets inside `.csx` archives. The Building editor also lists `.sis` item sets in `itemset/`, either inside the map folder or next to it. If the folder contains a single `.sbc` file with a different name, Pafta opens it, but Save still writes `city2.sbc`.
+Select the whole map folder, not an individual file. Rosa Builder reads `city2.sbc`, loose assets in `building/`, `block/`, and `buildblock/`, and assets inside `.csx` archives. The Building editor also lists `.sis` item sets in `itemset/`, either inside the map folder or next to it. If the folder contains a single `.sbc` file with a different name, Rosa Builder opens it, but Save still writes `city2.sbc`.
 
-Before a map opens, Pafta asks which asset copy should win. Choose **test.csx archive** for the game's load order, or **Loose files** to work from the editable folders. **Do not ask again** remembers that order for later loads. File -> Ask for load order before opening turns the prompt back on. Load order is not in the Preferences window.
+Before a map opens, Rosa Builder asks which asset copy should win. Choose **test.csx archive** for the game's load order, or **Loose files** to work from the editable folders. **Do not ask again** remembers that order for later loads. File -> Ask for load order before opening turns the prompt back on. Load order is not in the Preferences window.
 
 ## Edit and save
 
@@ -51,11 +51,11 @@ Save rebuilds the asset archive, so the bytes can change even when the content d
 
 If some geometry failed to load, the map still opens so you can look at it. Save and archive rebuilding stay off until you fix or remove the broken file and open the map again. Warnings about item previews do not stop Save.
 
-In the browser, Save starts one download each for the city, the archive, and every buildblock. Allow multiple downloads. Put each `.sbl` file in a `buildblock/` folder next to `city2.sbc` and `test.csx`, and keep any other files the map needs. The browser cannot tell Pafta whether you kept every download.
+In the browser, Save starts one download each for the city, the archive, and every buildblock. Allow multiple downloads. Put each `.sbl` file in a `buildblock/` folder next to `city2.sbc` and `test.csx`, and keep any other files the map needs. The browser cannot tell Rosa Builder whether you kept every download.
 
 ### Undo and unsaved changes
 
-City edits have their own undo history, and so do the Building, Block, and Buildblock editors. The separate CSX archive workspace also asks before exit if its edits are unsaved; Save map does not save that workspace. If you have unsaved map edits, Pafta asks whether to save, discard, or cancel before it quits or opens another map. If a map fails to load, the current one stays open. In the browser, Pafta asks the browser to warn you before closing or reloading the tab, but the browser decides when to show that warning. The map only lives in memory there, so keep your downloads before closing the tab.
+City edits have their own undo history, and so do the Building, Block, and Buildblock editors. The separate CSX archive workspace also asks before exit if its edits are unsaved; Save map does not save that workspace. If you have unsaved map edits, Rosa Builder asks whether to save, discard, or cancel before it quits or opens another map. If a map fails to load, the current one stays open. In the browser, Rosa Builder asks the browser to warn you before closing or reloading the tab, but the browser decides when to show that warning. The map only lives in memory there, so keep your downloads before closing the tab.
 
 ### Main controls
 
@@ -74,9 +74,9 @@ City edits have their own undo history, and so do the Building, Block, and Build
 
 On first launch, choose Alex or Blender controls. You can change the preset in Preferences. Alex uses level WASD movement, Q/Z up/down, Shift for 4× speed, Ctrl for ¼ speed, and Shift+Ctrl for 16× speed. Middle drag pans and Alt+left drag orbits. Blender uses middle drag to orbit, Shift+middle to pan, and Ctrl+middle to zoom. Its free camera follows your view with WASD, uses Space/Ctrl up/down, Shift for ¼ speed, and Z for 4× speed.
 
-Each editor mode has its own flying speed in Preferences. Vertical scrolling changes the current mode's speed while you hold right mouse. Horizontal scrolling does not zoom the camera or change flying speed. Flying and camera animations use elapsed seconds, so movement does not depend on frame rate. Clicking the viewport hands input back from a text field. Editing shortcuts stay off while you fly or type in a field. On macOS, shortcut labels use Cmd where it applies. Pafta -> About Pafta opens the version, credits, licenses, and GitHub links. Inspector and preference sections can be collapsed. Preferences -> Rendering -> Terrain distance skips terrain chunks outside that distance before drawing; zero means unlimited distance. Terrain outside the view frustum is also skipped. It changes submitted triangles, not the saved terrain or resident GPU buffers.
+Each editor mode has its own flying speed in Preferences. Vertical scrolling changes the current mode's speed while you hold right mouse. Horizontal scrolling does not zoom the camera or change flying speed. Flying and camera animations use elapsed seconds, so movement does not depend on frame rate. Clicking the viewport hands input back from a text field. Editing shortcuts stay off while you fly or type in a field. On macOS, shortcut labels use Cmd where it applies. Rosa Builder -> About Rosa Builder opens the version, credits, licenses, and GitHub links. Inspector and preference sections can be collapsed. Preferences -> Rendering -> Terrain distance skips terrain chunks outside that distance before drawing; zero means unlimited distance. Terrain outside the view frustum is also skipped. It changes submitted triangles, not the saved terrain or resident GPU buffers.
 
-Every panel is a window you can move, dock anywhere around the view, or close; Pafta remembers the layout and which windows are open. Windows -> Reset window layout puts them back.
+Every panel is a window you can move, dock anywhere around the view, or close; Rosa Builder remembers the layout and which windows are open. Windows -> Reset window layout puts them back.
 
 ### City tools
 
@@ -94,6 +94,8 @@ While you lay a road, the preview draws the road the click will make, with the g
 
 To move a road junction, click its crossing (or the end of a road) with the Select tool and drag it, drag the arrows of its gizmo (the green arrow changes its level), or use the arrow keys. Roads stay straight: a road along the move stretches or shrinks, and a road across it carries its other junction along. The preview uses the same colours, and tints the road tiles that the move removes dark red. A move that would shrink a road below two cells is refused.
 
+Dragging the arrows of a selected road moves that road only. A corner stretches to stay joined; any other end lets go and joins the road or junction it lands on. Turn on **Move connected roads too** in the road's panel to carry the roads in line with it along.
+
 Esc ends a road, or cancels a junction or gizmo drag.
 
 ### Building tools
@@ -106,7 +108,7 @@ Esc ends a road, or cancels a junction or gizmo drag.
 - Anchor moves the building's anchor point.
 - Item set places or clears an item set on the block you click.
 
-In Wall type mode, the yellow panel shows the side a click sets. Clicking a wall sets that wall. Clicking a floor, a piece, or an open side sets the side of that block nearest the click, so you can add a wall where there is none. A wall between two blocks is stored in one of them; if that block has no record yet, Pafta adds an empty one to hold it.
+In Wall type mode, the yellow panel shows the side a click sets. Clicking a wall sets that wall. Clicking a floor, a piece, or an open side sets the side of that block nearest the click, so you can add a wall where there is none. A wall between two blocks is stored in one of them; if that block has no record yet, Rosa Builder adds an empty one to hold it.
 
 An interior piece replaces the block's room, as it does in the game: that block has no room walls or floor. Its sides can still take wall types for the rooms next to it.
 
@@ -142,7 +144,7 @@ View -> Time of day moves the sun in the preview. The same setting is in Prefere
 
 ## File support and limits
 
-Pafta reads `.sbb` buildings, `.sbc` city maps, `.sbl` blocks and buildblocks, and `.csx` asset archives. It can edit which item sets a building uses and show their `.it3` item meshes, but it cannot edit `.sis` files. [file formats](file_formats/README.md) has the byte layouts, supported versions, how saving works, and the fields nobody understands yet.
+Rosa Builder reads `.sbb` buildings, `.sbc` city maps, `.sbl` blocks and buildblocks, and `.csx` asset archives. It can edit which item sets a building uses and show their `.it3` item meshes, but it cannot edit `.sis` files. [file formats](file_formats/README.md) has the byte layouts, supported versions, how saving works, and the fields nobody understands yet.
 
 Current limits:
 
@@ -169,8 +171,8 @@ Road previews build the affected roads and junctions, then transfer that prepare
 
 For a headless Release CPU check, run `build/ci/editor_workflow_tests --road-bench ../server/data/test2/city2.sbc`. It reports preparation, local tile diff with loaded buildings, CPU mesh generation, commit, worker SBB snapshot, and history timings over 100 samples. It does not measure drawing, GPU uploads, or full-frame latency.
 
-When a valid slope fills the entire street run, Pafta preserves sloped curb cells at the junction and does not put flat end-cap plates over them. This corrects the editor geometry; it does not change the SBC street record or the game's native road generator.
+When a valid slope fills the entire street run, Rosa Builder preserves sloped curb cells at the junction and does not put flat end-cap plates over them. This corrects the editor geometry; it does not change the SBC street record or the game's native road generator.
 
-Graphics Debug (F3) groups integer counters with commas. Its frame-time graph adds a half-second average per point and keeps 120 points (about one minute). The headline also shows the slowest frame in the latest interval. GPU memory lists tracked buffer allocations and estimated texture/render-target storage. Supported NVIDIA drivers can additionally report approximate dedicated VRAM use through `GL_NVX_gpu_memory_info`; other drivers show that figure as unavailable. Driver padding, swapchain storage, and driver-held copies are outside the Pafta allocation estimate.
+Graphics Debug (F3) groups integer counters with commas. Its frame-time graph adds a half-second average per point and keeps 120 points (about one minute). The headline also shows the slowest frame in the latest interval. GPU memory lists tracked buffer allocations and estimated texture/render-target storage. Supported NVIDIA drivers can additionally report approximate dedicated VRAM use through `GL_NVX_gpu_memory_info`; other drivers show that figure as unavailable. Driver padding, swapchain storage, and driver-held copies are outside the Rosa Builder allocation estimate.
 
 `build/ci/editor_workflow_tests --terrain-bench ../server/data/test2/city2.sbc` checks the real map's distance-only terrain draw ranges at 128, 512 and 1,024 units. The viewport additionally culls the view frustum; this headless check does not measure GPU frame time.

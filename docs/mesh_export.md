@@ -1,6 +1,6 @@
 # Mesh export (glTF)
 
-On desktop, choose `File > Export Mesh...` to export the Building, Block, or City view you have open. Pafta writes `<name>.gltf`, a `.bin` file, and loose `.png` textures into the folder you pick. Texture file names start with the image number, so two textures whose names clean up to the same text still get separate files. If reading a texture back or writing a file fails, the export reports an error.
+On desktop, choose `File > Export Mesh...` to export the Building, Block, or City view you have open. Rosa Builder writes `<name>.gltf`, a `.bin` file, and loose `.png` textures into the folder you pick. Texture file names start with the image number, so two textures whose names clean up to the same text still get separate files. If reading a texture back or writing a file fails, the export reports an error.
 
 ## Axes (checked against the Blender add-on)
 

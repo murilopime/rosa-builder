@@ -945,6 +945,8 @@ void draw_properties_window(EditorProject* project, EditorUi& ui, std::string& s
                     ui.city_dirty = true;
                 }
             }
+            ImGui::Checkbox("Move connected roads too", &ui.move_connected_roads);
+            help_tooltip(ui, "Off: dragging moves only this road. On: the roads in line with it move along, and the ones it meets stretch.");
             if (ImGui::CollapsingHeader("Height", ImGuiTreeNodeFlags_DefaultOpen)) {
                 if (ImGui::Button(ICON_FA_ARROW_UP " Raise")) {
                     begin_city_action(*project, ui, "raise road");

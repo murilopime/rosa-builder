@@ -204,7 +204,7 @@ std::string explain_problem(const std::string& error) {
         {"Truncated SBB cell volume", "The file ends before all of its cells: it is shorter than the size in its header says."},
         {"Truncated", "The file ends before the data its header promises."},
         {"no usable name", "The archive entry has an empty name, so nothing can refer to it."},
-        {"Unsupported SBB version", "The building was saved in a format version Pafta does not read."},
+        {"Unsupported SBB version", "The building was saved in a format version Rosa Builder does not read."},
         {"exceed the supported 64-cell grid", "The building is larger than the game's 64 x 64 cell grid."},
         {"Asset name must be", "Asset names need 1 to 51 characters with no / \\ or :."},
         {"Expected a PNG image", "The file is not a PNG image."},

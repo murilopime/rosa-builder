@@ -236,6 +236,7 @@ if(NOT EMSCRIPTEN)
   target_link_libraries(pafta_app PUBLIC pafta_core imgui_rlimgui raylib nfd)
   add_executable(pafta src/main.cpp)
   target_link_libraries(pafta PRIVATE pafta_app)
+  set_target_properties(pafta PROPERTIES OUTPUT_NAME RosaBuilder)
   if(WIN32)
     enable_language(RC)
     configure_file(assets/branding/pafta.rc.in generated/pafta.rc @ONLY)
@@ -246,8 +247,8 @@ if(NOT EMSCRIPTEN)
     add_dependencies(pafta pafta_macos)
     set_source_files_properties(assets/branding/pafta.icns PROPERTIES MACOSX_PACKAGE_LOCATION Resources)
     set_target_properties(pafta_macos PROPERTIES
-      OUTPUT_NAME Pafta
-      MACOSX_BUNDLE_BUNDLE_NAME Pafta
+      OUTPUT_NAME "Rosa Builder"
+      MACOSX_BUNDLE_BUNDLE_NAME "Rosa Builder"
       MACOSX_BUNDLE_GUI_IDENTIFIER im.noche.pafta
       MACOSX_BUNDLE_ICON_FILE pafta.icns
       MACOSX_BUNDLE_SHORT_VERSION_STRING "${PROJECT_VERSION}"

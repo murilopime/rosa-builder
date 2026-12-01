@@ -321,7 +321,7 @@ void draw_graphics_debug_window(bool& open, GfxDebugStats& stats) {
     }
     if (ImGui::CollapsingHeader("GPU memory", ImGuiTreeNodeFlags_DefaultOpen)) {
         const auto& memory = stats.gpu_memory;
-        ImGui::Text("Pafta GPU allocations (estimate): %s", gfx_debug_format_bytes(memory.total_bytes()).c_str());
+        ImGui::Text("Rosa Builder GPU allocations (estimate): %s", gfx_debug_format_bytes(memory.total_bytes()).c_str());
         if (ImGui::IsItemHovered()) ImGui::SetTooltip("Tracked mesh buffers, loaded textures, previews, fonts and render targets.\nExcludes driver padding, swapchain and driver-held copies. This is GPU allocation size, including shared-memory GPUs.");
         ImGui::Text("Buffers %s | Textures %s | Targets %s", gfx_debug_format_bytes(memory.buffer_bytes).c_str(),
             gfx_debug_format_bytes(memory.texture_bytes).c_str(), gfx_debug_format_bytes(memory.target_bytes).c_str());
@@ -2180,11 +2180,153 @@ bool move_city_road(SbcMap& map, std::size_t street_index, std::int32_t dx, std:
     return true;
 }
 
+// Moves one road by dx/dz cells and leaves the roads it meets where they are. An end
+// that meets a single road running along the move stretches it, so corners stay
+// joined. Any other end lets go, and joins whatever road or junction it lands on. The
+// moved road is last in map.streets. False, with the map unchanged, when refused.
+bool move_city_road_alone(SbcMap& map, std::size_t street_index, std::int32_t dx, std::int32_t dz) {
+    if (street_index >= map.streets.size()) return false;
+    const auto valid = [&](const SbcStreet& road) {
+        return road.from_intersection >= 0 && road.to_intersection >= 0 &&
+            static_cast<std::size_t>(std::max(road.from_intersection, road.to_intersection)) < map.intersections.size();
+    };
+    if (!valid(map.streets[street_index])) return false;
+    if (dx == 0 && dz == 0) return true;
+
+    const auto saved_streets = map.streets;
+    const auto saved_nodes = map.intersections;
+    const auto refuse = [&] {
+        map.streets = saved_streets;
+        map.intersections = saved_nodes;
+        return false;
+    };
+    const auto node_of = [&](std::int32_t index) -> const SbcIntersection& { return map.intersections[static_cast<std::size_t>(index)]; };
+    const auto span = [&](const SbcStreet& road) {
+        const auto& a = node_of(road.from_intersection);
+        const auto& b = node_of(road.to_intersection);
+        return CityGridPoint{b.x - a.x, b.y - a.y, b.z - a.z};
+    };
+    const auto moved = map.streets[street_index];
+    const std::array<std::int32_t, 2> old_ends{moved.from_intersection, moved.to_intersection};
+    std::array<CityGridPoint, 2> targets;
+    for (std::size_t i = 0; i < 2U; ++i) {
+        const auto& node = node_of(old_ends[i]);
+        const auto x = static_cast<std::int64_t>(node.x) + dx, z = static_cast<std::int64_t>(node.z) + dz;
+        if (std::abs(x) > 1'000'000 || std::abs(z) > 1'000'000) return false;
+        targets[i] = {static_cast<std::int32_t>(x), node.y, static_cast<std::int32_t>(z)};
+    }
+    map.streets.erase(map.streets.begin() + static_cast<std::ptrdiff_t>(street_index));
+
+    for (std::size_t i = 0; i < 2U; ++i) {
+        const auto node = old_ends[i];
+        std::vector<std::size_t> met;
+        for (std::size_t s = 0; s < map.streets.size(); ++s) {
+            if (valid(map.streets[s]) && (map.streets[s].from_intersection == node || map.streets[s].to_intersection == node)) met.push_back(s);
+        }
+        if (met.size() == 1U) {
+            const auto before = span(map.streets[met[0]]);
+            if ((before.x != 0 && dz != 0) || (before.z != 0 && dx != 0)) continue;
+            map.intersections[static_cast<std::size_t>(node)].x = targets[i].x;
+            map.intersections[static_cast<std::size_t>(node)].z = targets[i].z;
+            const auto after = span(map.streets[met[0]]);
+            const auto turned = [](std::int32_t a, std::int32_t b) { return a != 0 && (std::abs(b) < 2 || (a > 0) != (b > 0)); };
+            if (turned(before.x, after.x) || turned(before.z, after.z)) return refuse();
+        } else if (met.size() == 2U) {
+            // Only the moved road made this a junction: the two halves become one road again.
+            const auto& first = map.streets[met[0]];
+            const auto& second = map.streets[met[1]];
+            const auto far_of = [&](const SbcStreet& road) { return road.from_intersection == node ? road.to_intersection : road.from_intersection; };
+            const auto a = far_of(first), b = far_of(second);
+            const auto& pa = node_of(a);
+            const auto& pn = node_of(node);
+            const auto& pb = node_of(b);
+            const bool opposite = (pa.x == pn.x && pn.x == pb.x && (pa.z < pn.z) != (pb.z < pn.z)) ||
+                (pa.z == pn.z && pn.z == pb.z && (pa.x < pn.x) != (pb.x < pn.x));
+            if (a == b || !opposite || pa.y != pn.y || pb.y != pn.y || first.name != second.name || first.district != second.district ||
+                first.left_width != second.left_width || first.right_width != second.right_width) continue;
+            auto joined = first;
+            joined.from_intersection = a;
+            joined.to_intersection = b;
+            map.streets[met[0]] = canonical_city_street_endpoint_order(map, std::move(joined));
+            map.streets.erase(map.streets.begin() + static_cast<std::ptrdiff_t>(met[1]));
+        }
+    }
+    remove_unused_city_intersections(map);
+
+    // A level road's line and range, and a point on it away from its ends.
+    const bool along_x = targets[0].z == targets[1].z;
+    const auto fixed = along_x ? targets[0].z : targets[0].x;
+    const auto low = std::min(along_x ? targets[0].x : targets[0].z, along_x ? targets[1].x : targets[1].z);
+    const auto high = std::max(along_x ? targets[0].x : targets[0].z, along_x ? targets[1].x : targets[1].z);
+    const bool level = targets[0].y == targets[1].y;
+    const auto height_at = [&](std::int32_t position) {
+        const auto first = along_x ? targets[0].x : targets[0].z, second = along_x ? targets[1].x : targets[1].z;
+        return first == second ? static_cast<float>(targets[0].y)
+            : static_cast<float>(targets[0].y) + static_cast<float>(targets[1].y - targets[0].y) * static_cast<float>(position - first) / static_cast<float>(second - first);
+    };
+    std::vector<std::pair<std::size_t, CityGridPoint>> splits;
+    for (std::size_t s = 0; s < map.streets.size(); ++s) {
+        if (!valid(map.streets[s])) continue;
+        const auto a = node_of(map.streets[s].from_intersection);
+        const auto b = node_of(map.streets[s].to_intersection);
+        const bool other_x = a.z == b.z;
+        const auto other_low = other_x ? std::min(a.x, b.x) : std::min(a.z, b.z);
+        const auto other_high = other_x ? std::max(a.x, b.x) : std::max(a.z, b.z);
+        if (other_x == along_x) {
+            // Two roads on the same cells.
+            const bool same_level = level ? std::min(a.y, b.y) <= targets[0].y && std::max(a.y, b.y) >= targets[0].y : true;
+            if ((other_x ? a.z : a.x) == fixed && same_level && other_low < high && other_high > low) return refuse();
+            continue;
+        }
+        const auto crossing = other_x ? a.z : a.x;
+        if (crossing < low || crossing > high || fixed <= other_low || fixed >= other_high || a.y != b.y ||
+            std::abs(height_at(crossing) - static_cast<float>(a.y)) > 0.25F) continue;
+        splits.push_back({s, along_x ? CityGridPoint{crossing, a.y, fixed} : CityGridPoint{fixed, a.y, crossing}});
+    }
+    for (const auto& [s, point] : splits) split_street_at(map, s, point);
+
+    std::array<std::size_t, 2> ends{};
+    for (std::size_t i = 0; i < 2U; ++i) {
+        const auto found = nearest_city_intersection(map, targets[i], 0);
+        ends[i] = found ? *found : add_city_intersection(map, targets[i]);
+    }
+    // The junctions it passes through, in order, which split it.
+    std::vector<std::size_t> chain{ends[0], ends[1]};
+    const auto position = [&](std::size_t index) { return along_x ? map.intersections[index].x : map.intersections[index].z; };
+    for (std::size_t i = 0; i < map.intersections.size(); ++i) {
+        const auto& node = map.intersections[i];
+        if ((along_x ? node.z : node.x) == fixed && position(i) > low && position(i) < high &&
+            std::abs(height_at(position(i)) - static_cast<float>(node.y)) <= 0.25F) chain.push_back(i);
+    }
+    std::ranges::sort(chain, {}, position);
+    for (std::size_t i = 1; i < chain.size(); ++i) {
+        auto piece = moved;
+        piece.from_intersection = static_cast<std::int32_t>(chain[i - 1U]);
+        piece.to_intersection = static_cast<std::int32_t>(chain[i]);
+        map.streets.push_back(canonical_city_street_endpoint_order(map, std::move(piece)));
+    }
+    // No piece next to a junction of the moved road may be shorter than two cells,
+    // unless it already was (splitting can only shorten a road).
+    for (const auto& road : map.streets) {
+        if (!valid(road)) continue;
+        const bool touches = std::ranges::any_of(chain, [&](std::size_t node) {
+            return road.from_intersection == static_cast<std::int32_t>(node) || road.to_intersection == static_cast<std::int32_t>(node);
+        });
+        const auto length = span(road);
+        if (touches && std::abs(length.x) + std::abs(length.z) < 2) return refuse();
+    }
+    reindex_city_streets(map);
+    return true;
+}
+
 // Applies the Select tool's junction or road drag (ui.node_drag_target) to `map`.
 bool apply_road_drag(SbcMap& map, const EditorUi& ui) {
     if (!ui.node_drag || !ui.node_drag_target || *ui.node_drag >= map.intersections.size()) return false;
     const auto start = map.intersections[*ui.node_drag];
     if (ui.road_drag) {
+        const auto dx = ui.node_drag_target->x - start.x, dz = ui.node_drag_target->z - start.z;
+        // A level change has to slope the roads it meets, so only moves over the ground are made alone.
+        if (!ui.move_connected_roads && ui.node_drag_target->y == start.y) return move_city_road_alone(map, *ui.road_drag, dx, dz);
         return move_city_road(map, *ui.road_drag, ui.node_drag_target->x - start.x, ui.node_drag_target->y - start.y,
             ui.node_drag_target->z - start.z);
     }
@@ -4197,7 +4339,7 @@ std::string draw_road_lay_preview(EditorProject& project, EditorUi& ui, std::opt
         SbcMap moved;
         moved.version = map.version; moved.intersections = map.intersections; moved.streets = map.streets; moved.buildings = map.buildings;
         const auto* what = ui.road_drag ? "Move road" : "Move junction";
-        if (!apply_road_drag(moved, ui)) return std::string{"!"} + what + ": a road would shrink to nothing or turn around.";
+        if (!apply_road_drag(moved, ui)) return std::string{"!"} + what + ": a road would get too short, turn around, or cover another road.";
         return draw_road_edit_preview(project, ui, moved, std::string{what} + " by " + std::to_string(dx) + ", " + std::to_string(dy) + ", " +
             std::to_string(dz) + " cells");
     }
@@ -5113,7 +5255,7 @@ int run_editor_app() {
 #else
     SetConfigFlags(FLAG_WINDOW_RESIZABLE);
 #endif
-    InitWindow(1440, 900, "Pafta v" PAFTA_VERSION);
+    InitWindow(1440, 900, "Rosa Builder v" PAFTA_VERSION);
     Image logo_image = LoadImageFromMemory(".png", pafta_editor_logo, static_cast<int>(pafta_editor_logo_size));
     SetWindowIcon(logo_image);
     const Texture2D logo_texture = LoadTextureFromImage(logo_image);
@@ -6394,12 +6536,20 @@ int run_editor_app() {
                 if (ui.node_drag_target) {
                     const auto& node = map.intersections[*ui.node_drag];
                     if (!(*ui.node_drag_target == CityGridPoint{node.x, node.y, node.z})) {
+                        const auto node_level = node.y;
                         begin_city_action(*project, ui, ui.road_drag ? "move road" : "move junction");
                         if (apply_road_drag(map, ui)) {
+                            if (ui.road_drag && !ui.move_connected_roads && ui.node_drag_target->y == node_level) {
+                                // Moving a road alone renumbers the roads and junctions.
+                                ui.selected_city_street = map.streets.size() - 1U;
+                                ui.selected_city_streets.clear();
+                                ui.selected_city_intersection = 0U;
+                                ui.hover_city_intersection.reset();
+                            }
                             invalidate_portal_render_models(*project);
                             ui.city_dirty = true;
                         } else {
-                            status = "can't move it there: a road would shrink to nothing or turn around";
+                            status = "can't move it there: a road would get too short, turn around, or cover another road";
                         }
                     }
                 }
@@ -6635,8 +6785,8 @@ int run_editor_app() {
 
 
         if (ImGui::BeginMainMenuBar()) {
-            if (ImGui::BeginMenu("Pafta")) {
-                if (ImGui::MenuItem("About Pafta")) ui.show_about_window = true;
+            if (ImGui::BeginMenu("Rosa Builder")) {
+                if (ImGui::MenuItem("About Rosa Builder")) ui.show_about_window = true;
                 ImGui::EndMenu();
             }
             if (ImGui::BeginMenu("File")) {
@@ -7132,25 +7282,25 @@ int run_editor_app() {
         draw_preferences_window(ui);
         if (ui.show_about_window) {
             ImGui::SetNextWindowSize(ImVec2(420.0F, 0.0F), ImGuiCond_Appearing);
-            if (ImGui::Begin("About Pafta", &ui.show_about_window,
+            if (ImGui::Begin("About Rosa Builder", &ui.show_about_window,
                 ImGuiWindowFlags_AlwaysAutoResize | ImGuiWindowFlags_NoCollapse | ImGuiWindowFlags_NoDocking)) {
                 ImGui::SetCursorPosX((ImGui::GetWindowWidth() - 192.0F) * 0.5F);
                 rlImGuiImageSize(&logo_texture, 192, 192);
-                ImGui::TextUnformatted("Pafta v" PAFTA_VERSION);
-                ImGui::TextUnformatted("Sub Rosa map editor");
+                ImGui::TextUnformatted("Rosa Builder v" PAFTA_VERSION);
+                ImGui::TextUnformatted("Sub Rosa Alpha 24 map editor, by murilopime");
                 ImGui::Separator();
-                ImGui::TextUnformatted("Created by noche");
+                ImGui::TextUnformatted("Based on Pafta, created by noche");
                 if (ImGui::Button("noche on GitHub")) OpenURL("https://github.com/noche-x");
                 ImGui::SameLine();
                 if (ImGui::Button("Pafta repository")) OpenURL("https://github.com/noche-x/pafta");
                 ImGui::TextWrapped("Built with raylib, Dear ImGui, rlImGui, tinygltf, nativefiledialog-extended, Font Awesome and DejaVu Sans Mono.");
                 ImGui::Separator();
                 if (ImGui::CollapsingHeader("Licenses", ImGuiTreeNodeFlags_DefaultOpen)) {
-                    ImGui::TextUnformatted("Pafta: GPL-2.0-only");
+                    ImGui::TextUnformatted("Rosa Builder and Pafta: GPL-2.0-only");
                     ImGui::TextWrapped("raylib, rlImGui and nativefiledialog-extended: zlib; Dear ImGui and tinygltf: MIT; Font Awesome and DejaVu retain their font licenses.");
                     if (ImGui::Button("Full third-party notices")) OpenURL("https://github.com/noche-x/pafta/blob/main/THIRD_PARTY_NOTICES.md");
                 }
-                ImGui::TextWrapped("Third-party credits and licenses are included with Pafta.");
+                ImGui::TextWrapped("Third-party credits and licenses are included with Rosa Builder.");
                 if (ImGui::Button("Close")) ui.show_about_window = false;
             }
             ImGui::End();

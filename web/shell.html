@@ -3,7 +3,7 @@
   <head>
     <meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1">
-    <title>Pafta</title>
+    <title>Rosa Builder</title>
     <link rel="icon" type="image/png" href="assets/branding/pafta.png">
     <style>
       html, body { margin: 0; width: 100%; height: 100%; overflow: hidden; background: #12161d; }
@@ -15,10 +15,10 @@
   </head>
   <body>
     <canvas id="canvas" oncontextmenu="event.preventDefault()" tabindex="0"></canvas>
-    <div id="status">Pafta · WebAssembly</div>
+    <div id="status">Rosa Builder · WebAssembly</div>
     <div id="loading" role="status" aria-live="polite">
-      <img src="assets/branding/pafta.png" width="160" height="160" alt="Pafta logo" style="justify-self: center">
-      <strong id="loading-title">Loading Pafta</strong>
+      <img src="assets/branding/pafta.png" width="160" height="160" alt="Rosa Builder logo" style="justify-self: center">
+      <strong id="loading-title">Loading Rosa Builder</strong>
       <div id="loading-message">Downloading the editor...</div>
     </div>
     <script>
@@ -36,7 +36,7 @@
         if (failed) return;
         failed = true;
         clearTimeout(timeout);
-        document.getElementById('loading-title').textContent = 'Pafta could not start';
+        document.getElementById('loading-title').textContent = 'Rosa Builder could not start';
         message.textContent = text;
         loading.hidden = false;
       }

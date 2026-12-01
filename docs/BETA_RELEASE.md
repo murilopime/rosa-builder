@@ -2,7 +2,7 @@
 
 Review date: 2026-10-13. Target: 0.1.0 beta.
 
-This page keeps the checks that are done apart from the work still needed before release. Use it while preparing a release candidate, and write down the commit, platform, toolchain, map, and result for each check. For everyday use, see [Using](USAGE.md#open-a-map) and [Edit and save](USAGE.md#edit-and-save). The [Downloading](../README.md#artifact-builds) section explains the beta archives.
+This page keeps the checks that are done apart from the work still needed before release. Use it while preparing a release candidate, and write down the commit, platform, toolchain, map, and result for each check. For everyday use, see [Using](USAGE.md#open-a-map) and [Edit and save](USAGE.md#edit-and-save).
 
 ## Checks needed before release
 

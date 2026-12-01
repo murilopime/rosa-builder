@@ -23,9 +23,9 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - {platform: linux, os: ubuntu-latest, preset: ci, executable: build/ci/pafta}
-          - {platform: macos, os: macos-latest, preset: ci, executable: build/ci/pafta}
-          - {platform: windows, os: windows-2022, preset: ci-msvc, executable: build/ci-msvc/Release/pafta.exe}
+          - {platform: linux, os: ubuntu-latest, preset: ci, executable: build/ci/RosaBuilder}
+          - {platform: macos, os: macos-latest, preset: ci, executable: build/ci/RosaBuilder}
+          - {platform: windows, os: windows-2022, preset: ci-msvc, executable: build/ci-msvc/Release/RosaBuilder.exe}
 
     steps:
       - uses: actions/checkout@v4
@@ -48,7 +48,7 @@ jobs:
           mkdir -p dist/package
           cmake --install "build/${{ matrix.preset }}" --config Release --prefix dist/package --component Pafta
           printf 'Platform: %s\nArchitecture: %s\nSource revision: %s\n' '${{ matrix.platform }}' '${{ runner.arch }}' "$GITHUB_SHA" > dist/package/BUILD_INFO.txt
-          (cd dist/package && cmake -E tar cf ../pafta-${{ matrix.platform }}.zip --format=zip pafta* ${{ matrix.platform == 'macos' && 'Pafta.app' || '' }} assets BUILD_INFO.txt LICENSE README.md CONTRIBUTING.md STYLE_GUIDE.md THIRD_PARTY_NOTICES.md docs licenses)
+          (cd dist/package && cmake -E tar cf ../pafta-${{ matrix.platform }}.zip --format=zip RosaBuilder* ${{ matrix.platform == 'macos' && '"Rosa Builder.app"' || '' }} assets BUILD_INFO.txt LICENSE README.md CONTRIBUTING.md STYLE_GUIDE.md THIRD_PARTY_NOTICES.md docs licenses)
           mkdir -p dist/smoke
           (cd dist/smoke && cmake -E tar xf ../pafta-${{ matrix.platform }}.zip)
           python -c "import struct; from pathlib import Path; Path('dist/smoke/smoke.csx').write_bytes(struct.pack('<III', 0, 13, 1) + bytes([1]) + struct.pack('<III52s', 0, 12, 1, b'smoke'))"
