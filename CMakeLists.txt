@@ -492,7 +492,7 @@ if(PAFTA_BUILD_FUZZERS)
 endif()
 
 foreach(target pafta_core pafta_app pafta pafta_macos pafta_web pafta_tests binary_export_tests
-    editor_state_tests editor_workflow_tests selection_tests project_file_jobs_tests mesh_export_tests fuzz_sbb fuzz_sbc fuzz_sbl fuzz_csx)
+    editor_state_tests editor_workflow_tests selection_tests project_file_jobs_tests alpha24_tests mesh_export_tests fuzz_sbb fuzz_sbc fuzz_sbl fuzz_csx)
   if(TARGET ${target})
     if(PAFTA_ENABLE_SANITIZERS)
       target_compile_options(${target} PRIVATE -fsanitize=address,undefined
