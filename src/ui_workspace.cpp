@@ -11,6 +11,8 @@
 #include <algorithm>
 #include <string>
 
+#include "ui_text.hpp"
+
 namespace pafta::app_internal {
 namespace {
 
@@ -28,6 +30,7 @@ const char* mode_name(EditorTab tab) {
 // A tooltip with the action's current shortcut added to the end.
 void help_tooltip(const EditorUi& ui, const char* text, std::optional<EditorAction> action = std::nullopt) {
     if (!ImGui::IsItemHovered(ImGuiHoveredFlags_DelayShort)) return;
+    text = tr(text);
     if (action.has_value()) {
         ImGui::SetTooltip("%s  [%s]", text, action_shortcut_label(ui, *action).c_str());
     } else {
@@ -47,7 +50,7 @@ void draw_placed_list(EditorProject& project, EditorUi& ui, bool roads) {
     }
     ImGui::TextDisabled("%zu of %zu", visible.size(), names.size());
     ImGui::PushStyleColor(ImGuiCol_Text, ImGui::GetStyleColorVec4(ImGuiCol_TextDisabled));
-    ImGui::TextWrapped("%s", roads ? "Click selects; double-click frames." : "Click selects; double-click edits.");
+    ImGui::TextWrapped("%s", tr(roads ? "Click selects; double-click frames." : "Click selects; double-click edits."));
     ImGui::PopStyleColor();
     // Scroll by record index when the viewport selection changes. Names can repeat.
     const bool list_selected = roads ? ui.city_selection == CitySelectionKind::Road : ui.city_selection == CitySelectionKind::Building;
@@ -188,7 +191,7 @@ bool level_stepper(const char* label, int& level, int lo, int hi) {
     if (ImGui::Button(ICON_FA_MINUS, ImVec2(kToolButton, kToolButton)) && level > lo) { --level; changed = true; }
     ImGui::SameLine();
     ImGui::AlignTextToFramePadding();
-    ImGui::Text("%s %d", label, level);
+    ImGui::Text("%s %d", tr(label), level);
     ImGui::SameLine();
     if (ImGui::Button(ICON_FA_PLUS, ImVec2(kToolButton, kToolButton)) && level < hi) { ++level; changed = true; }
     ImGui::PopID();
@@ -412,11 +415,39 @@ void draw_toolbar_window(EditorProject* project, EditorUi& ui, Camera3D& camera,
                 {ICON_FA_ANCHOR, BuildingTool::Anchor, "Move anchor"},
                 {ICON_FA_OBJECT_GROUP, BuildingTool::ItemSet, "Place item set"},
             };
-            static constexpr ToolEntry<BuildingTool> alpha24_tools[] = {tools[0], tools[1], tools[2], tools[3], tools[4]};
-            if (project_is_alpha24(*project)) {
-                // Alpha 24 has no anchor and no item sets.
+            const bool alpha24 = alpha24_building_mode(*project, ui);
+            if (alpha24) {
+                // Alpha 24 has no anchor and no item sets. Its tools have names, and the
+                // floors are in Properties.
                 if (ui.building_tool == BuildingTool::Anchor || ui.building_tool == BuildingTool::ItemSet) ui.building_tool = BuildingTool::Select;
-                tool_row(alpha24_tools, ui.building_tool, ui);
+                for (std::size_t t = 0; t < alpha24_building_tools.size(); ++t) {
+                    const auto& entry = alpha24_building_tools[t];
+                    if (t != 0U) ImGui::SameLine();
+                    const bool active = alpha24_building_tool_active(ui, entry);
+                    if (active) ImGui::PushStyleColor(ImGuiCol_Button, ImGui::GetStyleColorVec4(ImGuiCol_ButtonActive));
+                    // Names need room; a narrow view gets the icons, whose tooltips name them.
+                    const auto* canvas = ImGui::FindWindowByName("##SceneCanvas");
+                    const bool named = canvas == nullptr || canvas->Size.x >= ImGui::GetFontSize() * 85.0F;
+                    const auto label = named ? std::string{entry.icon} + " " + entry.name : std::string{entry.icon} + "##" + entry.name;
+                    if (ImGui::Button(label.c_str(), ImVec2(named ? 0.0F : kToolButton, kToolButton))) pick_alpha24_building_tool(ui, entry);
+                    if (active) ImGui::PopStyleColor();
+                    help_tooltip(ui, entry.name, t < std::size(kToolKeys) ? std::optional{kToolKeys[t]} : std::nullopt);
+                }
+                toolbar_divider();
+                // The floor being edited, as in the Floors list.
+                const bool on_floor = ui.building_view_floor_only || (ui.building_tool == BuildingTool::PlaceBlock && ui.building_level_locked);
+                if (tool_button(ICON_FA_MINUS, false, ui, "Edit the floor below (Page Down)")) step_alpha24_floor(*project, ui, -1);
+                ImGui::SameLine();
+                char floor[32];
+                std::snprintf(floor, sizeof(floor), tr(on_floor ? "Floor %d" : "All floors"), ui.building_view_floor);
+                const float widest = ImGui::CalcTextSize("Andar 00").x;
+                const float left = ImGui::GetCursorPosX();
+                const float row = ImGui::GetCursorPosY();
+                ImGui::SetCursorPosY(row + (kToolButton - ImGui::GetFontSize()) * 0.5F);
+                ::ImGui::TextUnformatted(floor);
+                ImGui::SameLine(left + widest + ImGui::GetStyle().ItemSpacing.x);
+                ImGui::SetCursorPosY(row);
+                if (tool_button(ICON_FA_PLUS, false, ui, "Edit the floor above (Page Up)")) step_alpha24_floor(*project, ui, 1);
             } else {
                 tool_row(tools, ui.building_tool, ui);
             }
@@ -424,23 +455,23 @@ void draw_toolbar_window(EditorProject* project, EditorUi& ui, Camera3D& camera,
             // The whole building, or one floor; the floor is also Add Block's locked level.
             ui.selected_building = std::min(ui.selected_building, project->buildings.size() - 1U);
             const int max_floor = std::max(0, static_cast<int>(project->buildings[ui.selected_building].data.size_z) - 1);
-            if (tool_button(ICON_FA_LAYER_GROUP, ui.building_view_floor_only, ui, "Show one floor at a time")) {
+            if (!alpha24 && tool_button(ICON_FA_LAYER_GROUP, ui.building_view_floor_only, ui, "Show one floor at a time")) {
                 ui.building_view_floor_only = !ui.building_view_floor_only;
                 project->building_floor_preview_dirty = true;
             }
             if (ui.building_view_floor_only || (ui.building_level_locked && (ui.building_tool == BuildingTool::PlaceBlock || ui.building_tool == BuildingTool::Erase))) {
                 ui.building_view_floor = std::clamp(ui.building_view_floor, 0, ui.building_view_floor_only ? max_floor : max_floor + 1);
-                ImGui::SameLine();
-                if (level_stepper("Floor", ui.building_view_floor, 0, ui.building_view_floor_only ? max_floor : max_floor + 1)) {
+                if (!alpha24) ImGui::SameLine();
+                if (!alpha24 && level_stepper("Floor", ui.building_view_floor, 0, ui.building_view_floor_only ? max_floor : max_floor + 1)) {
                     project->building_floor_preview_dirty = true;
                 }
             }
-            ImGui::SameLine();
+            if (!alpha24) ImGui::SameLine();
             if (tool_button(ICON_FA_HOUSE, ui.building_hide_roofs, ui, "Hide roofs (see inside)")) {
                 ui.building_hide_roofs = !ui.building_hide_roofs;
             }
-            ImGui::SameLine();
-            if (tool_button(ICON_FA_TABLE_CELLS, ui.show_buildblock_window, ui, "Buildblock editor", EditorAction::WindowBuildblock)) {
+            if (!alpha24) ImGui::SameLine();
+            if (!alpha24 && tool_button(ICON_FA_TABLE_CELLS, ui.show_buildblock_window, ui, "Buildblock editor", EditorAction::WindowBuildblock)) {
                 ui.show_buildblock_window = !ui.show_buildblock_window;
             }
         } else if (ui.tab == EditorTab::Blocks) {
@@ -475,8 +506,22 @@ void draw_toolbar_window(EditorProject* project, EditorUi& ui, Camera3D& camera,
         if (tool_button(ICON_FA_ROTATE_RIGHT, false, ui, "Redo", EditorAction::Redo)) undo_edit(*project, ui, status, true);
     }
     }
-    const auto toolbar_pos = ImGui::GetWindowPos();
+    auto toolbar_pos = ImGui::GetWindowPos();
     const auto toolbar_size = ImGui::GetWindowSize();
+    // When the tools change its width, keep it over the 3D view it was on.
+    static float last_width = 0.0F;
+    static bool placed = false;
+    if (open && (toolbar_size.x != last_width || !placed)) {
+        last_width = toolbar_size.x;
+        const auto* canvas = ImGui::FindWindowByName("##SceneCanvas");
+        if (canvas != nullptr && !ImGui::IsWindowDocked() && toolbar_pos.x >= canvas->Pos.x && toolbar_pos.x < canvas->Pos.x + canvas->Size.x) {
+            const float right = canvas->Pos.x + canvas->Size.x - toolbar_size.x - 8.0F;
+            placed = true;
+            toolbar_pos.y = std::max(toolbar_pos.y, canvas->Pos.y + 6.0F); // Not over the menus.
+            toolbar_pos.x = std::min(toolbar_pos.x, std::max(canvas->Pos.x, right));
+            ImGui::SetWindowPos(toolbar_pos);
+        }
+    }
     ImGui::End();
     // The active tool's brush and level lock, in a small bar of their own under the
     // toolbar, so the toolbar keeps the same width whichever tool is picked.
@@ -725,7 +770,7 @@ float draw_viewport_overlays(EditorProject* project, EditorUi& ui) {
     const ImVec2 extent = ImGui::GetWindowSize();
     float top_overlay_bottom = origin.y;
     if (project == nullptr) return top_overlay_bottom;
-    const char* hint = tool_hint(ui);
+    const char* hint = tr(tool_hint(ui));
     const ImVec2 size = ImGui::CalcTextSize(hint);
     const ImVec2 at{origin.x + (extent.x - size.x) * 0.5F, extent.y + origin.y - size.y - 12.0F};
     auto* draw = ImGui::GetWindowDrawList();

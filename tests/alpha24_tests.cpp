@@ -15,6 +15,18 @@
 #include <stdexcept>
 #include <string>
 
+namespace pafta::app_internal {
+enum class UiLanguage { English, Portuguese };
+void set_ui_language(UiLanguage language);
+UiLanguage ui_language();
+const char* tr(const char* text);
+std::string tr_text(std::string_view text);
+std::string tr_label(const char* label);
+std::string tr_items(const char* items);
+std::size_t ui_text_count();
+std::pair<std::string_view, const char*> ui_text_entry(std::size_t index);
+}
+
 namespace {
 using namespace pafta;
 using namespace pafta::app_internal;
@@ -191,6 +203,59 @@ void test_walls() {
     move_selected_building_cells(project, ui, {-9, 0, 0}, status);
     require(b.anchor_x == 0 && building_cell_at(b, 1, 0, 2)->exterior_block() != 0U, "moved past the corner");
 
+    // The kinds of block Add places, and their look.
+    for (const auto kind : {Alpha24Add::Solid, Alpha24Add::Piece, Alpha24Add::Room}) {
+        set_alpha24_add_kind(ui.block_config, kind);
+        require(alpha24_add_kind(ui.block_config) == kind, "kind of block");
+    }
+    {
+        EditorProject copy;
+        copy.buildings.push_back({});
+        copy.buildings[0].name = "house";
+        copy.buildings[0].data = b;
+        auto& c = copy.buildings[0].data;
+        c.materials = {"concrete", "brick"};
+        auto& from = *building_cell_at(c, 1, 0, 2);
+        from.shorts[3] = 1;
+        from.alpha24[1] = 0x445;
+        EditorUi other;
+        set_alpha24_add_kind(other.block_config, Alpha24Add::Room);
+        take_alpha24_look(other.block_config, from);
+        require(fill_building_cell(copy, other, {4, 0, 4}, status).has_value(), "place a look: " + status);
+        const auto& made = *building_cell_at(c, 4, 0, 4);
+        require(made.shorts[3] == 1 && made.shorts[1] == 0 && made.alpha24[1] == 0x445 && made.interior_block() == 0xffffU, "look of a block");
+        set_alpha24_add_kind(other.block_config, Alpha24Add::Solid);
+        require(fill_building_cell(copy, other, {6, 0, 6}, status) && building_cell_at(c, 6, 0, 6)->interior_block() == 0U, "solid block");
+        (void)rebuild_sbb_alpha24(c, {});
+    }
+
+    // Every tool of the toolbar can be picked, and only it is then active.
+    for (const auto& entry : alpha24_building_tools) {
+        pick_alpha24_building_tool(ui, entry);
+        std::size_t active = 0;
+        for (const auto& other : alpha24_building_tools) active += alpha24_building_tool_active(ui, other);
+        require(active == 1 && alpha24_building_tool_active(ui, entry), "toolbar tools");
+    }
+    // Page Up/Down: from the whole building, through the floors, and, with Add, above them.
+    b.size_z = 3;
+    ui.building_view_floor_only = ui.building_level_locked = false;
+    ui.building_tool = BuildingTool::Erase;
+    step_alpha24_floor(project, ui, 1);
+    require(ui.building_view_floor_only && ui.building_view_floor == 0, "first floor step");
+    for (int i = 0; i < 5; ++i) step_alpha24_floor(project, ui, 1);
+    require(ui.building_view_floor == 2 && ui.building_view_floor_only, "went above the top floor without Add");
+    ui.building_tool = BuildingTool::PlaceBlock;
+    step_alpha24_floor(project, ui, 1);
+    step_alpha24_floor(project, ui, 1);
+    require(ui.building_view_floor == 3 && !ui.building_view_floor_only && building_locked_level(project, ui) == 3, "new floor step");
+    step_alpha24_floor(project, ui, -1);
+    require(ui.building_view_floor == 2 && ui.building_view_floor_only, "step back from a new floor");
+    for (int i = 0; i < 5; ++i) step_alpha24_floor(project, ui, -1);
+    require(ui.building_view_floor == 0, "went below the ground floor");
+    b.size_z = 1;
+    show_alpha24_floor(project, ui, 0);
+    require(ui.building_view_floor_only && ui.building_hide_roofs && building_locked_level(project, ui) == 0, "showing a floor");
+
     // Floors: copy, swap, delete.
     b.alpha24_areas[0] = {0, 1, 0, 1, 1, 1};
     const auto floor_walls = [&](std::uint32_t y) {
@@ -215,6 +280,36 @@ void test_walls() {
     auto moved = b;
     moved.anchor_x = 1;
     rejects([&] { (void)rebuild_sbb_alpha24(moved, {}); }, "moved anchor");
+}
+
+// Translations keep printf fields and IDs, and leave everything else alone.
+void test_language() {
+    for (std::size_t i = 0; i < ui_text_count(); ++i) {
+        const auto [english, portuguese] = ui_text_entry(i);
+        const auto fields = [](std::string_view text) {
+            std::string out;
+            for (std::size_t at = text.find('%'); at != std::string_view::npos; at = text.find('%', at + 1)) {
+                for (auto end = at + 1; end < text.size(); ++end) {
+                    out += text[end];
+                    if (std::string_view{"diuxfgsc"}.find(text[end]) != std::string_view::npos) break;
+                }
+            }
+            return out;
+        };
+        require(fields(english) == fields(portuguese) && !std::string_view{portuguese}.empty(), "translation of " + std::string{english});
+    }
+    require(std::string{tr("Delete")} == "Delete" && tr_label("Delete") == "Delete" && ui_language() == UiLanguage::English, "English");
+    set_ui_language(UiLanguage::Portuguese);
+    require(std::string{tr("Delete")} == "Apagar" && tr_label("Delete") == "Apagar###Delete", "Portuguese");
+    require(tr_label("Delete##2") == "Apagar###Delete##2" && tr_label("x Delete###w") == "x Delete###w", "IDs");
+    require(tr_label("Delete###w") == "Apagar###w" && tr_label("##only") == "##only" && tr_label("skyscraper1") == "skyscraper1", "kept IDs");
+    require(tr_label("\xef\x8b\xad Delete") == "\xef\x8b\xad Apagar###\xef\x8b\xad Delete", "icons");
+    require(tr_text("placed block at [1,2,3]") == "bloco colocado em [1,2,3]" && tr_text("no such text") == "no such text", "messages");
+    require(tr_text("Properties - Building bank1") == "Propriedades - Pr\xc3\xa9" "dio bank1", "titles");
+    require(tr_text("loaded data") == "carregado: data" && tr_label("+ New building") == "+ Novo pr\xc3\xa9" "dio###+ New building", "plus sign");
+    const auto items = tr_items("Off\0x\0");
+    require(items == std::string("Desligado\0x\0", 12), "combo items");
+    set_ui_language(UiLanguage::English);
 }
 
 void test_formats() {
@@ -501,6 +596,7 @@ int main() {
     try {
         test_formats();
         test_walls();
+        test_language();
         test_city();
         write_file_bytes(root / "made/data/city.sbc", make_sbc());
         write_file_bytes(root / "made/data/building/house.sbb", make_sbb(10));

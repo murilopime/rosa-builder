@@ -173,6 +173,10 @@ file(WRITE "${CMAKE_CURRENT_BINARY_DIR}/generated/editor_font.cpp.in"
   "extern const std::size_t pafta_editor_font_size = sizeof(pafta_editor_font);\n")
 configure_file("${CMAKE_CURRENT_BINARY_DIR}/generated/editor_font.cpp.in"
   "${CMAKE_CURRENT_BINARY_DIR}/generated/editor_font.cpp" COPYONLY)
+if(MSVC)
+  # The translations are UTF-8.
+  set_source_files_properties(src/ui_text.cpp PROPERTIES COMPILE_OPTIONS /utf-8)
+endif()
 set(PAFTA_FONT_SOURCE "${CMAKE_CURRENT_BINARY_DIR}/generated/editor_font.cpp")
 
 # Embed the logo so the window and About view also work outside the install folder.
@@ -225,6 +229,7 @@ if(NOT EMSCRIPTEN)
     src/ui_limits_buildblock.cpp
     src/ui_windows.cpp
     src/ui_workspace.cpp
+    src/ui_text.cpp
     src/ui_widgets.cpp
     src/viewport.cpp
     ${PAFTA_FONT_SOURCE}
@@ -291,6 +296,7 @@ if(PAFTA_BUILD_WEB)
     src/ui_limits_buildblock.cpp
     src/ui_windows.cpp
     src/ui_workspace.cpp
+    src/ui_text.cpp
     src/ui_widgets.cpp
     src/viewport.cpp
     ${PAFTA_FONT_SOURCE}

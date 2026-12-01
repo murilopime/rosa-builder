@@ -10,6 +10,8 @@
 #include <cstdio>
 #include <string>
 
+#include "ui_text.hpp"
+
 namespace pafta::app_internal {
 namespace {
 

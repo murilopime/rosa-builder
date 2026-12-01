@@ -15,14 +15,21 @@
 #include <string_view>
 #include <vector>
 
+#include "ui_text.hpp"
+
 namespace pafta::app_internal {
 
 // A label on the left, in a shared column, for the next widget, so fields line up
 // down a panel. The widget takes the rest of the row (give it a "##" id).
 void field_label(const char* label) {
+    // A label too long for its column gets more of the line, when the line has room.
+    const auto shown = tr_text(label);
+    const float column = ImGui::GetFontSize() * 7.5F;
+    const float needed = ImGui::GetCursorPosX() + ImGui::CalcTextSize(shown.c_str()).x + ImGui::GetStyle().ItemSpacing.x;
+    const float most = ImGui::GetCursorPosX() + ImGui::GetContentRegionAvail().x * 0.6F;
     ImGui::AlignTextToFramePadding();
-    ImGui::TextUnformatted(label);
-    ImGui::SameLine(ImGui::GetFontSize() * 7.5F);
+    ::ImGui::TextUnformatted(shown.c_str());
+    ImGui::SameLine(std::max(column, std::min(needed, most)));
     ImGui::SetNextItemWidth(-FLT_MIN);
 }
 
@@ -103,46 +110,70 @@ bool buildblock_picker(const EditorProject& project, const SbbBuilding& building
 // Alpha 24's kinds of openings (an index into alpha24_openings).
 void alpha24_opening_picker(std::size_t& kind) {
     kind = std::min<std::size_t>(kind, 3U);
-    static constexpr std::array<const char*, 4> names{"Windows (test)", "Wide windows (test2)", "Glass walls (glassonly)", "Parking gaps (parking)"};
+    static constexpr std::array<const char*, 4> names{"Windows", "Window strips", "Glass walls", "Parking gaps"};
     field_label("Openings");
     ImGui::SetNextItemWidth(-FLT_MIN);
     int chosen = static_cast<int>(kind);
     if (ImGui::Combo("##alpha24_openings", &chosen, names.data(), 4)) kind = static_cast<std::size_t>(chosen);
 }
 
-// Alpha 24's walls for Paint > Wall type: openings of the chosen kind, then the ones
-// every kind has.
+// Alpha 24's walls, all kinds at once: a tile sets the wall and its kind together.
 void draw_alpha24_wall_panel(EditorUi& ui) {
-    alpha24_opening_picker(ui.block_config.buildblock_index);
-    struct Choice { std::uint32_t code; std::string name; SblLayer layer; };
-    const auto& layers = alpha24_openings()[ui.block_config.buildblock_index].template_file.layers;
+    constexpr float tile = 46.0F;
+    std::string chosen;
+    const auto choice = [&](std::uint32_t code, std::optional<std::size_t> kind, const SblLayer& layer, const char* name) {
+        const bool selected = ui.paint_code == code && (!kind || ui.block_config.buildblock_index == *kind);
+        ImGui::PushID(static_cast<int>(code + 16U * (kind ? *kind + 1U : 0U)));
+        const auto at = ImGui::GetCursorScreenPos();
+        if (ImGui::InvisibleButton("##wall", ImVec2(tile, tile))) {
+            ui.paint_code = code;
+            if (kind) ui.block_config.buildblock_index = *kind;
+        }
+        draw_buildblock_layer(ImGui::GetWindowDrawList(), at, tile, layer);
+        if (selected || ImGui::IsItemHovered()) {
+            ImGui::GetWindowDrawList()->AddRect(at, ImVec2(at.x + tile, at.y + tile),
+                selected ? IM_COL32(255, 200, 60, 255) : IM_COL32(120, 200, 255, 255), 0.0F, 0, 3.0F);
+        }
+        if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", tr(name));
+        ImGui::PopID();
+        if (selected) chosen = name;
+    };
+    const auto next = [&] {
+        ImGui::SameLine();
+        if (ImGui::GetContentRegionAvail().x < tile) ImGui::NewLine();
+    };
+    const auto& openings = alpha24_openings();
     SblLayer open{};
     open.bounds = {0.0F, 1.0F, 0.0F, 1.0F};
-    std::vector<Choice> choices{{0U, "Open: no wall on this side", open}, {9U, "Solid wall", SblLayer{}},
-        {10U, "Doorway between rooms", layers[8]}, {12U, "Door to the outside", layers[9]}};
-    const std::size_t count = ui.block_config.buildblock_index == 1U || ui.block_config.buildblock_index == 2U ? 4U : 5U;
-    for (std::size_t i = 0; i < count; ++i) {
-        auto shown = layers[i];
-        choices.push_back({static_cast<std::uint32_t>(i + 1U), "Opening " + std::to_string(i + 1U), std::move(shown)});
+    ImGui::TextDisabled("Walls and doors");
+    choice(0U, std::nullopt, open, "No wall");
+    next();
+    choice(9U, std::nullopt, SblLayer{}, "Solid wall");
+    next();
+    choice(10U, std::nullopt, openings[0].template_file.layers[8], "Door between rooms");
+    next();
+    choice(12U, std::nullopt, openings[0].template_file.layers[9], "Door to the outside");
+    static constexpr std::array<const char*, 4> titles{"Windows", "Window strips", "Glass walls", "Parking gaps"};
+    static constexpr std::array<std::array<const char*, 5>, 4> names{{
+        {"Window", "Tall window", "Shop window", "Narrow window", "High window"},
+        {"Window", "Strip: first end", "Strip: second end", "Strip: middle", nullptr},
+        {"Whole glass", "Glass: first end", "Glass: second end", "Glass with pillars", nullptr},
+        {"Gap", "Gap: first end", "Gap: second end", "Way through: first side", "Way through: second side"},
+    }};
+    for (std::size_t kind = 0; kind < titles.size(); ++kind) {
+        ImGui::TextDisabled("%s", tr(titles[kind]));
+        for (std::size_t i = 0; i < names[kind].size() && names[kind][i] != nullptr; ++i) {
+            if (i != 0U) next();
+            choice(static_cast<std::uint32_t>(i + 1U), kind, openings[kind].template_file.layers[i], names[kind][i]);
+        }
     }
-    std::size_t selected = choices.size();
-    for (std::size_t i = 0; i < choices.size(); ++i) if (choices[i].code == ui.paint_code) selected = i;
-    if (selected == choices.size()) {
-        selected = 1U;
-        ui.paint_code = choices[selected].code;
+    if (chosen.empty()) { // A wall this kind does not have.
+        ui.paint_code = 9U;
+        chosen = "Solid wall";
     }
-    ImGui::TextUnformatted("Wall type");
-    GridOptions options{.size = ImGui::GetFrameHeight() * 2.2F, .height = 160.0F};
-    options.paint = [&](std::size_t i, ImDrawList* draw_list, ImVec2 min, ImVec2 max) {
-        draw_buildblock_layer(draw_list, min, max.x - min.x, choices[i].layer);
-    };
-    if (const auto picked = asset_grid("alpha24_wall", choices.size(), selected, options,
-            [&](std::size_t i) { return choices[i].name; }, [](std::size_t) { return Thumb{}; })) {
-        ui.paint_code = choices[*picked].code;
-    }
-    ImGui::Text("%s", choices[selected].name.c_str());
-    ImGui::TextWrapped("Click a wall, or a floor near the side that should get one. An opening sets the kind of both "
-                       "rooms beside it, so their other openings change with it.");
+    ImGui::Text("Chosen: %s", tr(chosen.c_str()));
+    ImGui::TextWrapped("Click a wall, or the floor next to a side with no wall. A room has one kind of opening, "
+                       "so its other openings take the new kind.");
 }
 
 // A building's materials as a grid (a material with no loaded texture shows its name).
@@ -211,7 +242,90 @@ void draw_block_tool_panel(EditorProject& project, EditorUi& ui) {
         ImGui::TreePop();
     };
 
-    if (ImGui::CollapsingHeader("Block to place", ImGuiTreeNodeFlags_DefaultOpen)) {
+    const bool alpha24 = sbb_is_alpha24(building.version);
+    if (alpha24 && ImGui::CollapsingHeader("What to add", ImGuiTreeNodeFlags_DefaultOpen)) {
+        // A new building's blocks start out looking like the ones it has.
+        const auto& asset_name = project.buildings[ui.selected_building].name;
+        const auto occupied = occupied_cell_indices(building);
+        if (ui.alpha24_look_building != asset_name) {
+            ui.alpha24_look_building = asset_name;
+            set_alpha24_add_kind(cfg, Alpha24Add::Room);
+            const auto room = std::ranges::find_if(building.cells, [](const SbbCell& cell) {
+                return cell.exterior_block() == 0x40000000U && cell.interior_block() == 0xffffU;
+            });
+            if (room != building.cells.end()) take_alpha24_look(cfg, *room);
+        }
+        const auto kind = alpha24_add_kind(cfg);
+        if (ImGui::RadioButton("Room", kind == Alpha24Add::Room)) set_alpha24_add_kind(cfg, Alpha24Add::Room);
+        ImGui::SameLine();
+        if (ImGui::RadioButton("Solid block", kind == Alpha24Add::Solid)) set_alpha24_add_kind(cfg, Alpha24Add::Solid);
+        ImGui::SameLine();
+        if (ImGui::RadioButton("Piece", kind == Alpha24Add::Piece)) set_alpha24_add_kind(cfg, Alpha24Add::Piece);
+        const auto now = alpha24_add_kind(cfg);
+        const auto material_row = [&](const char* label, std::array<std::size_t, 8>& slots, std::size_t first, std::size_t last) {
+            if (building.materials.empty()) return;
+            ImGui::PushID(label);
+            slots[first] = std::min(slots[first], building.materials.size() - 1U);
+            auto chosen = slots[first];
+            if (grid_button("##material", 26.0F, building.materials.size(), chosen,
+                    [&](std::size_t i) { return building.materials[i]; },
+                    [&](std::size_t i) {
+                        const auto* texture = texture_for_material(project, building.materials[i]);
+                        return Thumb{texture != nullptr ? texture->id : 0U, false};
+                    }, label, {.size = 40.0F})) {
+                for (auto slot = first; slot <= last; ++slot) slots[slot] = chosen;
+            }
+            ImGui::SameLine();
+            ImGui::AlignTextToFramePadding();
+            ImGui::Text("%s: %s", tr(label), building.materials[slots[first]].c_str());
+            ImGui::PopID();
+        };
+        if (now == Alpha24Add::Room) {
+            ImGui::TextWrapped("A hollow block: people can walk inside.");
+            alpha24_opening_picker(cfg.buildblock_index);
+            ImGui::Checkbox("Has a floor", &cfg.room_floor);
+            if (ImGui::IsItemHovered()) ImGui::SetTooltip("Off: it joins the room below into one tall room.");
+        } else if (now == Alpha24Add::Solid) {
+            ImGui::TextWrapped("A full block: nobody can get inside.");
+        } else if (now == Alpha24Add::Piece) {
+            ImGui::TextWrapped("A ready-made shape, like stairs. R turns it.");
+            bool alone = cfg.exterior && cfg.exterior_piece;
+            if (ImGui::RadioButton("Inside a block", !alone)) alone = false;
+            ImGui::SameLine();
+            if (ImGui::RadioButton("On its own", alone)) alone = true;
+            cfg.exterior = true;
+            cfg.interior = cfg.interior_piece = !alone;
+            cfg.exterior_piece = alone;
+            auto& block = alone ? cfg.exterior_piece_block : cfg.interior_piece_block;
+            piece_picker("alpha24_piece", block);
+            cfg.exterior_piece_block = cfg.interior_piece_block = block;
+            if (ImGui::Button(ICON_FA_ROTATE " Turn")) cfg.rotation = (cfg.rotation + 1U) & 3U;
+            ImGui::SameLine();
+            ImGui::Text("%u degrees", (cfg.rotation & 3U) * 90U);
+        } else {
+            ImGui::TextWrapped("Set under Advanced.");
+        }
+        if (building.materials.empty()) {
+            ImGui::TextDisabled("Add a material under Materials first.");
+        } else if (now == Alpha24Add::Room || now == Alpha24Add::Solid) {
+            material_row("Outside walls", cfg.exterior_textures, 1U, 4U);
+            material_row("Roof", cfg.exterior_textures, 5U, 5U);
+            if (now == Alpha24Add::Room) {
+                material_row("Inside walls", cfg.interior_textures, 1U, 4U);
+                material_row("Floor material", cfg.interior_textures, 0U, 0U);
+                material_row("Ceiling", cfg.interior_textures, 5U, 5U);
+            }
+        }
+        if (!occupied.empty()) {
+            if (ImGui::Button("Copy the selected block's look")) {
+                take_alpha24_look(cfg, building.cells[occupied[std::min(ui.selected_building_cell, occupied.size() - 1U)]]);
+            }
+            if (ImGui::IsItemHovered()) ImGui::SetTooltip("Its materials, colors, and kind of openings. Pick a block with Select first.");
+        }
+        ImGui::Checkbox("Replace the block I click", &cfg.apply_to_clicked);
+        if (ImGui::IsItemHovered()) ImGui::SetTooltip("Off: adds a block next to the face you click.");
+    }
+    if (ImGui::CollapsingHeader(alpha24 ? "Advanced" : "Block to place", alpha24 ? 0 : ImGuiTreeNodeFlags_DefaultOpen)) {
         ImGui::Checkbox("Exterior", &cfg.exterior);
         ImGui::SameLine(110.0F);
         ImGui::BeginDisabled(!cfg.exterior);
@@ -272,44 +386,9 @@ void draw_block_tool_panel(EditorProject& project, EditorUi& ui) {
     }
 }
 
-void draw_building_inspector(EditorProject& project, EditorUi& ui, std::string& status) {
-    if (project.buildings.empty()) return;
-    ui.selected_building = std::min(ui.selected_building, project.buildings.size() - 1U);
-    auto& asset = project.buildings[ui.selected_building];
-    auto& building = asset.data;
-    if (ui.material_selection_building != ui.selected_building) {
-        ui.selected_materials.clear();
-        ui.material_selection_building = ui.selected_building;
-    }
-    // Placements and archive entries use the asset name. The name in the SBB header is
-    // stored separately, and changing it doesn't rename those references.
-    std::array<char, 52> asset_name{};
-    std::copy_n(asset.name.data(), std::min(asset.name.size(), asset_name.size() - 1), asset_name.data());
-    field_label("Name");
-    if (ImGui::InputText("##asset_name", asset_name.data(), asset_name.size(), ImGuiInputTextFlags_EnterReturnsTrue)) {
-        rename_building(project, ui, asset_name.data(), status);
-    }
-    if (ImGui::IsItemActive()) ImGui::TextDisabled("Press Enter to rename. Every placement of it is renamed too.");
-    std::array<char, 64> name{};
-    std::copy_n(building.name.data(), std::min(building.name.size(), name.size() - 1), name.data());
-    field_label("Name in file");
-    if (ImGui::InputTextWithHint("##name_in_file", "(blank)", name.data(), name.size())) {
-        building.name = name.data();
-        mark_building_changed(project, ui);
-    }
-    ImGui::Text("Size: %u x %u x %u", building.size_x, building.size_z, building.size_y);
-    ImGui::TextDisabled("Size follows blocks. Materials: %zu", building.materials.size());
-    if (!sbb_is_alpha24(building.version)) {
-        if (ImGui::Button("Move anchor")) ui.building_tool = BuildingTool::Anchor;
-        ImGui::SameLine();
-    }
-    if (ImGui::Button("Anchor at origin")) {
-        building.anchor_x = building.anchor_y = building.anchor_z = 0;
-        mark_building_changed(project, ui);
-    }
-    if (ui.building_tool == BuildingTool::Anchor)
-        ImGui::TextWrapped("Drag an anchor arrow. The anchor snaps to whole cells.");
-    if (ImGui::CollapsingHeader("Materials", ImGuiTreeNodeFlags_DefaultOpen)) {
+// A building's material list, and adding to it.
+void draw_building_materials(EditorProject& project, EditorUi& ui, SbbBuilding& building, bool open) {
+    if (ImGui::CollapsingHeader("Materials", open ? ImGuiTreeNodeFlags_DefaultOpen : 0)) {
         ImGui::TextDisabled("Ctrl/Cmd-click to select several materials.");
         if (ImGui::BeginListBox("##materials", ImVec2(-FLT_MIN, 150))) {
             for (std::size_t i = 0; i < building.materials.size(); ++i) {
@@ -384,11 +463,11 @@ void draw_building_inspector(EditorProject& project, EditorUi& ui, std::string& 
             ImGui::EndDisabled();
         }
     }
-    // The buildblocks (cell_type) and piece meshes (piece words) this building can use.
-    // Entries are used by index, so only a buildblock nothing uses can be removed, and
-    // pieces can only be added.
-    const auto name_list = [&](const char* header, std::vector<std::string>& names, const std::vector<std::string>& library,
-                               bool removable) {
+}
+
+// One of a building's name lists, and adding to it from `library`.
+void draw_building_names(EditorProject& project, EditorUi& ui, SbbBuilding& building, const char* header, std::vector<std::string>& names,
+    const std::vector<std::string>& library, bool removable) {
         if (!ImGui::CollapsingHeader(header)) return;
         ImGui::PushID(header);
         if (names.empty()) ImGui::TextDisabled("None yet. Add one below.");
@@ -428,11 +507,199 @@ void draw_building_inspector(EditorProject& project, EditorUi& ui, std::string& 
                     }
         }
         ImGui::PopID();
-                               };
+                               }
+
+// Alpha 24's floors: a click shows one, and the buttons copy, move, and delete it.
+void draw_alpha24_floors(EditorProject& project, EditorUi& ui, SbbBuilding& building, std::string& status) {
+    if (!ImGui::CollapsingHeader("Floors", ImGuiTreeNodeFlags_DefaultOpen)) return;
+    const int count = std::max(1, static_cast<int>(building.size_z));
+    const bool adding = ui.building_tool == BuildingTool::PlaceBlock && ui.building_level_locked &&
+        !ui.building_view_floor_only && ui.building_view_floor == count;
+    const bool on_level = ui.building_tool == BuildingTool::PlaceBlock && ui.building_level_locked;
+    if (ImGui::Selectable(ICON_FA_BUILDING " Whole building", !ui.building_view_floor_only && !on_level)) {
+        ui.building_view_floor_only = ui.building_hide_roofs = ui.building_level_locked = false;
+        project.building_floor_preview_dirty = true;
+    }
+    std::optional<std::uint32_t> copy, remove, raise, lower;
+    const float row = ImGui::GetFrameHeightWithSpacing();
+    if (ImGui::BeginChild("##floors", ImVec2(0.0F, row * static_cast<float>(std::min(count, 8)) + 4.0F))) {
+        const float small = ImGui::GetFrameHeight();
+        const float gap = ImGui::GetStyle().ItemSpacing.x;
+        for (int i = count - 1; i >= 0; --i) { // The top floor first, as they stand.
+            ImGui::PushID(i);
+            char label[64];
+            std::snprintf(label, sizeof(label), tr(i == 0 ? "Floor 0 (ground)" : "Floor %d"), i);
+            const auto level = static_cast<std::uint32_t>(i);
+            const bool shown = (ui.building_view_floor_only || on_level) && ui.building_view_floor == i;
+            ImGui::AlignTextToFramePadding();
+            if (::ImGui::Selectable((std::string{label} + "###floor").c_str(), shown, 0,
+                    ImVec2(ImGui::GetContentRegionAvail().x - (small + gap) * 2.0F, 0.0F))) {
+                show_alpha24_floor(project, ui, i);
+            }
+            static int last_shown = -1; // Scroll to the floor when a key or the toolbar changes it.
+            if (shown && last_shown != i) {
+                last_shown = i;
+                ImGui::SetScrollHereY(0.5F);
+            }
+            if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", tr("Click to edit this floor. Right-click to move it."));
+            if (ImGui::BeginPopupContextItem("##floor_menu")) {
+                if (ImGui::MenuItem(ICON_FA_ARROW_UP " Move this floor up", nullptr, false, i + 1 < count)) raise = level;
+                if (ImGui::MenuItem(ICON_FA_ARROW_DOWN " Move this floor down", nullptr, false, i > 0)) lower = level;
+                ImGui::EndPopup();
+            }
+            const auto button = [&](const char* icon, const char* tip, bool enabled) {
+                ImGui::SameLine();
+                ImGui::BeginDisabled(!enabled);
+                const bool pressed = ImGui::Button(icon, ImVec2(small, small));
+                ImGui::EndDisabled();
+                if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) ImGui::SetTooltip("%s", tr(tip));
+                return pressed;
+            };
+            if (button(ICON_FA_CLONE, "Copy this floor above itself; the floors above move up", count < 63)) copy = level;
+            if (button(ICON_FA_TRASH, "Delete this floor; the floors above move down. Ctrl+Z brings it back.", count > 1)) remove = level;
+            ImGui::PopID();
+        }
+    }
+    ImGui::EndChild();
+    ImGui::BeginDisabled(count >= 63);
+    if (ImGui::Button(ICON_FA_PLUS " New floor on top")) {
+        ui.building_tool = BuildingTool::PlaceBlock;
+        ui.building_view_floor_only = false;
+        ui.building_level_locked = true;
+        ui.building_view_floor = count;
+        project.building_floor_preview_dirty = true;
+    }
+    ImGui::EndDisabled();
+    if (ImGui::IsItemHovered()) ImGui::SetTooltip("Add blocks on the level above the top floor.\nThe floor exists once it has a block.");
+    if (adding) ImGui::TextWrapped("Click over the building to add the new floor's blocks.");
+    // One change at a time, after the list: these change the cells.
+    if (copy) duplicate_building_floor(project, ui, *copy, status);
+    else if (remove) delete_building_floor(project, ui, *remove, status);
+    else if (raise) move_building_floor(project, ui, *raise, true, status);
+    else if (lower) move_building_floor(project, ui, *lower, false, status);
+    if (copy) show_alpha24_floor(project, ui, static_cast<int>(*copy) + 1);
+    else if (remove) show_alpha24_floor(project, ui, std::max(0, static_cast<int>(*remove) - 1));
+    else if (raise) show_alpha24_floor(project, ui, static_cast<int>(*raise) + 1);
+    else if (lower) show_alpha24_floor(project, ui, static_cast<int>(*lower) - 1);
+}
+
+// The Alpha 24 building panel: the floors, what the current tool needs, and, closed,
+// what belongs to the whole building.
+void draw_alpha24_building_inspector(EditorProject& project, EditorUi& ui, std::string& status) {
+    auto& asset = project.buildings[ui.selected_building];
+    auto& building = asset.data;
+    ImGui::TextUnformatted(asset.name.c_str());
+    ImGui::SameLine();
+    ImGui::TextDisabled("%u x %u, %s: %u", building.size_x, building.size_y, tr("Floors"), building.size_z);
+    draw_alpha24_floors(project, ui, building, status);
+
+    const auto occupied = occupied_cell_indices(building);
+    const bool edge = std::ranges::any_of(occupied, [&](std::size_t i) {
+        return building.cells[i].x > max_filled_sbb_xz || building.cells[i].z > max_filled_sbb_xz;
+    });
+    if (edge) ImGui::TextColored(ImVec4(1.0F, 0.55F, 0.45F, 1.0F), "Blocks in row 63 are lost in the game. Move them.");
+
+    switch (ui.building_tool) {
+        case BuildingTool::Select:
+        case BuildingTool::Move:
+            if (!occupied.empty() && ImGui::CollapsingHeader("Selected block", ImGuiTreeNodeFlags_DefaultOpen)) {
+                auto& cell = building.cells[occupied[std::min(ui.selected_building_cell, occupied.size() - 1U)]];
+                ImGui::TextUnformatted(building_cell_label(building, cell).c_str());
+                ImGui::TextDisabled("Cell %u, %u on floor %u", cell.x, cell.z, cell.y);
+                if (const auto count = selected_building_cells(project, ui).size(); count > 1U) {
+                    ImGui::TextDisabled("%zu blocks selected", count);
+                }
+                ImGui::TextWrapped("The arrow keys and Page Up/Down move it. Delete removes it.");
+                if (cell.interior_block() == 0xffffU) {
+                    bool floor = (cell.placed_flag() & 1U) != 0U;
+                    if (ImGui::Checkbox("Room floor", &floor)) {
+                        cell.placed_flag() = floor ? (cell.placed_flag() | 1U) : (cell.placed_flag() & ~1U);
+                        refresh_sbb_cell_payloads(cell);
+                        mark_building_changed(project, ui);
+                    }
+                    if (ImGui::IsItemHovered()) ImGui::SetTooltip("Off: this room and the one below join into one tall room.");
+                }
+            }
+            break;
+        case BuildingTool::PlaceBlock: draw_block_tool_panel(project, ui); break;
+        case BuildingTool::Erase: ImGui::TextWrapped("Click or drag over blocks to remove them. With one floor shown, only its blocks are removed."); break;
+        case BuildingTool::PaintTexture:
+            if (ui.paint_side_code) {
+                if (ImGui::CollapsingHeader("Walls", ImGuiTreeNodeFlags_DefaultOpen)) draw_alpha24_wall_panel(ui);
+            } else if (ImGui::CollapsingHeader("Paint", ImGuiTreeNodeFlags_DefaultOpen)) {
+                ImGui::TextWrapped("Pick a material, then click faces.");
+                if (const auto picked = material_grid(project, "paint_material", building.materials, ui.paint_material_index, 140.0F)) {
+                    ui.paint_material_index = *picked;
+                }
+            }
+            break;
+        default: break;
+    }
+
+    ImGui::Spacing();
+    ImGui::Separator();
+    if (ImGui::CollapsingHeader("Building name")) {
+        std::array<char, 52> name{};
+        std::copy_n(asset.name.data(), std::min(asset.name.size(), name.size() - 1), name.data());
+        ImGui::SetNextItemWidth(-FLT_MIN);
+        if (ImGui::InputText("##asset_name", name.data(), name.size(), ImGuiInputTextFlags_EnterReturnsTrue)) {
+            rename_building(project, ui, name.data(), status);
+        }
+        ImGui::TextDisabled("Press Enter to rename it and all its copies.");
+    }
+    draw_building_materials(project, ui, building, false);
+    draw_building_names(project, ui, building, "Pieces", building.piece_names, block_names(project), false);
+}
+
+void draw_building_inspector(EditorProject& project, EditorUi& ui, std::string& status) {
+    if (project.buildings.empty()) return;
+    ui.selected_building = std::min(ui.selected_building, project.buildings.size() - 1U);
+    auto& asset = project.buildings[ui.selected_building];
+    auto& building = asset.data;
+    if (ui.material_selection_building != ui.selected_building) {
+        ui.selected_materials.clear();
+        ui.material_selection_building = ui.selected_building;
+    }
+    if (alpha24_building_mode(project, ui)) {
+        draw_alpha24_building_inspector(project, ui, status);
+        return;
+    }
+    // Placements and archive entries use the asset name. The name in the SBB header is
+    // stored separately, and changing it doesn't rename those references.
+    std::array<char, 52> asset_name{};
+    std::copy_n(asset.name.data(), std::min(asset.name.size(), asset_name.size() - 1), asset_name.data());
+    field_label("Name");
+    if (ImGui::InputText("##asset_name", asset_name.data(), asset_name.size(), ImGuiInputTextFlags_EnterReturnsTrue)) {
+        rename_building(project, ui, asset_name.data(), status);
+    }
+    if (ImGui::IsItemActive()) ImGui::TextDisabled("Press Enter to rename. Every placement of it is renamed too.");
+    std::array<char, 64> name{};
+    std::copy_n(building.name.data(), std::min(building.name.size(), name.size() - 1), name.data());
+    field_label("Name in file");
+    if (ImGui::InputTextWithHint("##name_in_file", "(blank)", name.data(), name.size())) {
+        building.name = name.data();
+        mark_building_changed(project, ui);
+    }
+    ImGui::Text("Size: %u x %u x %u", building.size_x, building.size_z, building.size_y);
+    ImGui::TextDisabled("Size follows blocks. Materials: %zu", building.materials.size());
+    if (!sbb_is_alpha24(building.version)) {
+        if (ImGui::Button("Move anchor")) ui.building_tool = BuildingTool::Anchor;
+        ImGui::SameLine();
+    }
+    if (ImGui::Button("Anchor at origin")) {
+        building.anchor_x = building.anchor_y = building.anchor_z = 0;
+        mark_building_changed(project, ui);
+    }
+    if (ui.building_tool == BuildingTool::Anchor)
+        ImGui::TextWrapped("Drag an anchor arrow. The anchor snaps to whole cells.");
+    draw_building_materials(project, ui, building, true);
+    // The buildblocks (cell_type) and piece meshes (piece words) this building can use.
+    // Entries are used by index, so only a buildblock nothing uses can be removed, and
+    // pieces can only be added.
     std::vector<std::string> buildblock_library;
     for (const auto& asset : project.buildblocks) buildblock_library.push_back(asset.name);
-    if (!sbb_is_alpha24(building.version)) name_list("Buildblocks", building.block_names, buildblock_library, true);
-    name_list("Pieces", building.piece_names, block_names(project), false);
+    if (!sbb_is_alpha24(building.version)) draw_building_names(project, ui, building, "Buildblocks", building.block_names, buildblock_library, true);
+    draw_building_names(project, ui, building, "Pieces", building.piece_names, block_names(project), false);
 
     if (!sbb_is_alpha24(building.version) && ImGui::CollapsingHeader("Item sets", ImGuiTreeNodeFlags_DefaultOpen)) {
         ImGui::TextDisabled("Names stored in this building. The game reads definitions from data/itemset/*.sis.");

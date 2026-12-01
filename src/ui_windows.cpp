@@ -27,6 +27,8 @@
 extern const unsigned char pafta_editor_font[];
 extern const std::size_t pafta_editor_font_size;
 
+#include "ui_text.hpp"
+
 namespace pafta::app_internal {
 namespace {
 
@@ -441,6 +443,10 @@ void load_preferences(EditorUi& ui) {
         if (eq == std::string::npos) continue;
         const auto key = line.substr(0, eq);
         const auto value = line.substr(eq + 1);
+        if (key == "language") {
+            set_ui_language(value == "pt" ? UiLanguage::Portuguese : UiLanguage::English);
+            continue;
+        }
         const auto read_float = [&](float& setting, float minimum, float maximum) {
             char* end = nullptr;
             errno = 0;
@@ -657,6 +663,7 @@ void save_preferences(const EditorUi& ui) {
     out << "render.terrain_follow_camera=" << (ui.terrain_follow_camera ? 1 : 0) << '\n';
     out << "render.terrain_detail_scale=" << ui.terrain_detail_scale << '\n';
     out << "render.terrain_finest_step=" << ui.terrain_finest_step << '\n';
+    out << "language=" << (ui_language() == UiLanguage::Portuguese ? "pt" : "en") << '\n';
     out << "load.loose_first=" << (ui.loose_files_win ? 1 : 0) << '\n';
     out << "view.coordinates=" << (ui.show_coordinates ? 1 : 0) << '\n';
     out << "map.street_labels=" << (ui.map_menu.street_labels ? 1 : 0) << '\n';
@@ -822,7 +829,7 @@ void apply_editor_style(float font_size) {
 void draw_shortcuts_table(EditorUi& ui, bool editable) {
     if (editable && ui.capturing_shortcut.has_value()) {
         ImGui::TextColored(ImVec4(0.1F, 0.4F, 0.9F, 1.0F), "Press the new key combination for \"%s\" (Esc cancels, Backspace unbinds)",
-            shortcut_info(*ui.capturing_shortcut).description);
+            tr(shortcut_info(*ui.capturing_shortcut).description));
         if (IsKeyPressed(KEY_ESCAPE)) {
             ui.capturing_shortcut.reset();
         } else if (IsKeyPressed(KEY_BACKSPACE)) {
@@ -875,14 +882,14 @@ void draw_shortcuts_table(EditorUi& ui, bool editable) {
         for (int group = 0; group < static_cast<int>(std::size(kGroups)); ++group) {
         ImGui::TableNextRow();
         ImGui::TableNextColumn();
-        ImGui::TextColored(ImVec4(0.55F, 0.72F, 1.0F, 1.0F), "%s", kGroups[group]);
+        ImGui::TextColored(ImVec4(0.55F, 0.72F, 1.0F, 1.0F), "%s", tr(kGroups[group]));
         for (std::size_t i = 0; i < kShortcutInfos.size(); ++i) {
             const auto action = static_cast<EditorAction>(i);
             if (group_of(action) != group) continue;
             ImGui::PushID(static_cast<int>(i));
             ImGui::TableNextRow();
             ImGui::TableNextColumn();
-            ImGui::TextWrapped("%s", kShortcutInfos[i].description);
+            ImGui::TextWrapped("%s", tr(kShortcutInfos[i].description));
             ImGui::TableNextColumn();
             const auto label = action_shortcut_label(ui, action);
             if (editable) {
@@ -921,10 +928,10 @@ void draw_shortcuts_table(EditorUi& ui, bool editable) {
         for (const auto& [what, keys] : kFixed) {
             ImGui::TableNextRow();
             ImGui::TableNextColumn();
-            ImGui::TextWrapped("%s", what);
+            ImGui::TextWrapped("%s", tr(what));
             ImGui::TableNextColumn();
             ImGui::PushStyleColor(ImGuiCol_Text, ImGui::GetStyleColorVec4(ImGuiCol_TextDisabled));
-            ImGui::TextWrapped("%s", keys);
+            ImGui::TextWrapped("%s", tr(keys));
             ImGui::PopStyleColor();
         }
         ImGui::EndTable();
@@ -934,7 +941,7 @@ void draw_shortcuts_table(EditorUi& ui, bool editable) {
         for (std::size_t j = i + 1; j < kShortcutInfos.size(); ++j) {
             if (ui.shortcuts[i].key != 0 && ui.shortcuts[i] == ui.shortcuts[j]) {
                 ImGui::TextColored(ImVec4(0.8F, 0.2F, 0.1F, 1.0F), "\"%s\" and \"%s\" share %s",
-                    kShortcutInfos[i].description, kShortcutInfos[j].description, shortcut_label(ui.shortcuts[i]).c_str());
+                    tr(kShortcutInfos[i].description), tr(kShortcutInfos[j].description), shortcut_label(ui.shortcuts[i]).c_str());
             }
         }
     }
@@ -1104,6 +1111,12 @@ void draw_preferences_contents(EditorUi& ui) {
 
     }
     if (ImGui::CollapsingHeader("Interface", ImGuiTreeNodeFlags_DefaultOpen)) {
+        field_label("Language");
+        int language = ui_language() == UiLanguage::Portuguese ? 1 : 0;
+        if (::ImGui::Combo("##language", &language, "English\0Portugu\xC3\xAAs\0")) {
+            set_ui_language(language == 1 ? UiLanguage::Portuguese : UiLanguage::English);
+            changed = true;
+        }
         field_label("Font size");
         // ImGui 1.92 and later resize fonts on the fly (rlImGui supports dynamic font
         // textures).
@@ -1125,8 +1138,14 @@ void draw_preferences_contents(EditorUi& ui) {
 
 void draw_preferences_window(EditorUi& ui) {
     if (!ui.show_preferences_window) return;
-    ImGui::SetNextWindowSize(ImVec2(520.0F, 620.0F), ImGuiCond_FirstUseEver);
-    if (ImGui::Begin(ICON_FA_GEAR " Preferences###Preferences", &ui.show_preferences_window)) {
+    // A window of its own: as a tab beside Properties it opened out of sight.
+    place_floating_window(ui, 0, ImVec2(620.0F, 640.0F));
+    if (ui.focus_preferences > 0) {
+        --ui.focus_preferences;
+        ImGui::SetNextWindowFocus();
+        ImGui::SetNextWindowCollapsed(false);
+    }
+    if (ImGui::Begin(ICON_FA_GEAR " Preferences###PreferencesFloating", &ui.show_preferences_window, ImGuiWindowFlags_NoDocking)) {
         draw_preferences_contents(ui);
     }
     ImGui::End();
@@ -1134,10 +1153,18 @@ void draw_preferences_window(EditorUi& ui) {
 
 void draw_shortcuts_window(EditorUi& ui) {
     if (!ui.show_shortcuts_window) return;
-    ImGui::SetNextWindowSize(ImVec2(460.0F, 520.0F), ImGuiCond_FirstUseEver);
-    if (ImGui::Begin(ICON_FA_KEYBOARD " Keyboard shortcuts###Shortcuts", &ui.show_shortcuts_window)) {
+    place_floating_window(ui, 1, ImVec2(560.0F, 600.0F));
+    if (ui.focus_shortcuts > 0) {
+        --ui.focus_shortcuts;
+        ImGui::SetNextWindowFocus();
+        ImGui::SetNextWindowCollapsed(false);
+    }
+    if (ImGui::Begin(ICON_FA_KEYBOARD " Keyboard shortcuts###ShortcutsFloating", &ui.show_shortcuts_window, ImGuiWindowFlags_NoDocking)) {
         ImGui::TextWrapped("Change bindings in Preferences. Camera and road-width keys are listed under Fixed keys.");
-        if (ImGui::Button("Open Preferences")) ui.show_preferences_window = true;
+        if (ImGui::Button("Open Preferences")) {
+            ui.show_preferences_window = true;
+            ui.focus_preferences = 3;
+        }
         ImGui::Separator();
         draw_shortcuts_table(ui, false);
     }

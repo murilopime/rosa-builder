@@ -17,6 +17,8 @@
 #include <string>
 #include <vector>
 
+#include "ui_text.hpp"
+
 namespace pafta::app_internal {
 namespace {
 

@@ -21,6 +21,8 @@
 #include <utility>
 #include <vector>
 
+#include "ui_text.hpp"
+
 namespace pafta::app_internal {
 
 struct ArchiveFileJobs {

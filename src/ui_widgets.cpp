@@ -12,6 +12,8 @@
 #include <string>
 #include <unordered_map>
 
+#include "ui_text.hpp"
+
 namespace pafta::app_internal {
 namespace {
 

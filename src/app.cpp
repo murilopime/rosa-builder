@@ -58,6 +58,8 @@ extern "C" const char* glfwGetKeyName(int key, int scancode);
 extern "C" int glfwGetKeyScancode(int key);
 #endif
 
+#include "ui_text.hpp"
+
 namespace pafta::app_internal {
 
 // An error the user has to see. The status bar keeps showing it, and the
@@ -1212,6 +1214,7 @@ void apply_block_config(SbbCell& cell, const BlockToolConfig& config, SbbBuildin
     if (config.exterior) {
         cell.exterior_block() = word(config.exterior_piece, config.exterior_piece_block, kSolidExteriorBlock);
         for (std::size_t slot = 0; slot < 8; ++slot) cell.shorts[slot] = material(config.exterior_textures[slot]);
+        if (sbb_is_alpha24(building.version)) cell.alpha24[1] = config.alpha24_color;
     }
     if (config.interior) {
         cell.interior_block() = word(config.interior_piece, config.interior_piece_block, kSolidInteriorBlock);
@@ -1551,6 +1554,66 @@ void fix_building_edge(EditorProject& project, EditorUi& ui, std::string& status
         " block(s) in the last row; move them inward or delete them";
 }
 
+Alpha24Add alpha24_add_kind(const BlockToolConfig& config) {
+    if ((config.exterior && config.exterior_piece) || (config.interior && config.interior_piece)) return Alpha24Add::Piece;
+    if (config.exterior) return config.interior ? Alpha24Add::Room : Alpha24Add::Solid;
+    return Alpha24Add::Custom;
+}
+
+void set_alpha24_add_kind(BlockToolConfig& config, Alpha24Add kind) {
+    if (kind == Alpha24Add::Custom || kind == alpha24_add_kind(config)) return;
+    config.exterior = true;
+    config.interior = kind != Alpha24Add::Solid;
+    config.exterior_piece = false;
+    config.interior_piece = kind == Alpha24Add::Piece;
+}
+
+void take_alpha24_look(BlockToolConfig& config, const SbbCell& cell) {
+    for (std::size_t slot = 0; slot < 8; ++slot) {
+        if (cell.shorts[slot] != 0xffffU) config.exterior_textures[slot] = cell.shorts[slot];
+        if (cell.shorts[8 + slot] != 0xffffU) config.interior_textures[slot] = cell.shorts[8 + slot];
+    }
+    config.buildblock_index = std::min<std::size_t>(cell.cell_type(), 3U);
+    config.alpha24_color = cell.alpha24[1];
+}
+
+bool alpha24_building_tool_active(const EditorUi& ui, const Alpha24BuildingTool& entry) {
+    return ui.building_tool == entry.tool && (entry.tool != BuildingTool::PaintTexture || ui.paint_side_code == entry.walls);
+}
+
+void pick_alpha24_building_tool(EditorUi& ui, const Alpha24BuildingTool& entry) {
+    ui.building_tool = entry.tool;
+    if (entry.tool == BuildingTool::PaintTexture) ui.paint_side_code = entry.walls;
+}
+
+bool alpha24_building_mode(const EditorProject& project, const EditorUi& ui) {
+    return project_is_alpha24(project) && ui.tab == EditorTab::Buildings && !project.buildings.empty() &&
+        sbb_is_alpha24(project.buildings[std::min(ui.selected_building, project.buildings.size() - 1U)].data.version);
+}
+
+void show_alpha24_floor(EditorProject& project, EditorUi& ui, int floor) {
+    ui.building_view_floor_only = ui.building_hide_roofs = ui.building_level_locked = true;
+    ui.building_view_floor = std::max(0, floor);
+    project.building_floor_preview_dirty = true;
+}
+
+void step_alpha24_floor(EditorProject& project, EditorUi& ui, int step) {
+    const auto& building = project.buildings[std::min(ui.selected_building, project.buildings.size() - 1U)].data;
+    const int top = std::max(0, static_cast<int>(building.size_z) - 1);
+    const bool adding = ui.building_tool == BuildingTool::PlaceBlock;
+    const bool on_floor = ui.building_view_floor_only || (adding && ui.building_level_locked);
+    const int floor = on_floor ? ui.building_view_floor + step : step > 0 ? 0 : top;
+    if (floor > top && adding && top < 62) {
+        ui.building_view_floor_only = false;
+        ui.building_hide_roofs = false;
+        ui.building_level_locked = true;
+        ui.building_view_floor = top + 1;
+        project.building_floor_preview_dirty = true;
+        return;
+    }
+    show_alpha24_floor(project, ui, std::clamp(floor, 0, top));
+}
+
 void delete_building_floor(EditorProject& project, EditorUi& ui, std::uint32_t level, std::string& status) {
     if (!delete_sbb_level(project.buildings[ui.selected_building].data, level)) {
         status = "can't delete the only floor";
@@ -1581,7 +1644,8 @@ std::string building_cell_label(const SbbBuilding& building, const SbbCell& cell
         return index < building.piece_names.size() ? building.piece_names[index] : "piece " + std::to_string(index);
     };
     if (cell.interior_block() == 0xffffU && sbb_is_alpha24(building.version)) {
-        return "Room, " + alpha24_openings()[std::min<std::size_t>(cell.cell_type(), 3U)].name + " openings";
+        static constexpr std::array<const char*, 4> kinds{"Room with windows", "Room with window strips", "Room with glass walls", "Room with parking gaps"};
+        return kinds[std::min<std::size_t>(cell.cell_type(), 3U)];
     }
     if (cell.interior_block() == 0xffffU) {
         return "Buildblock " + (cell.cell_type() < building.block_names.size() ? building.block_names[cell.cell_type()]
@@ -4120,7 +4184,7 @@ void draw_coordinate_readout(EditorProject& project, const EditorUi& ui, const C
         lines.push_back({label, color});
         std::snprintf(text, sizeof(text), "X %.2f  Y %.2f  Z %.2f", p.x, p.y, p.z);
         lines.push_back({text, IM_COL32(230, 235, 242, 255)});
-        std::snprintf(text, sizeof(text), "cell %d, %d, %d", cell_of(p.x), level_of(p.y), cell_of(p.z));
+        std::snprintf(text, sizeof(text), tr("cell %d, %d, %d"), cell_of(p.x), level_of(p.y), cell_of(p.z));
         lines.push_back({text, IM_COL32(150, 160, 175, 255)});
     };
     // Outside the city, the view is the edited asset's own space, not the map's.
@@ -4162,11 +4226,11 @@ void draw_coordinate_readout(EditorProject& project, const EditorUi& ui, const C
             const auto& cell = building.cells[selection.front()];
             lines.push_back({"Selected", IM_COL32(255, 196, 92, 255)});
             if (selection.size() > 1U) {
-                std::snprintf(text, sizeof(text), "%zu blocks", selection.size());
+                std::snprintf(text, sizeof(text), tr("%zu blocks"), selection.size());
                 lines.push_back({text, IM_COL32(230, 235, 242, 255)});
             } else {
                 lines.push_back({building_cell_label(building, cell), IM_COL32(230, 235, 242, 255)});
-                std::snprintf(text, sizeof(text), "cell %u, %u, %u  floor %u", cell.x, cell.y, cell.z, cell.y);
+                std::snprintf(text, sizeof(text), tr("cell %u, %u, %u  floor %u"), cell.x, cell.y, cell.z, cell.y);
                 lines.push_back({text, IM_COL32(150, 160, 175, 255)});
             }
         }
@@ -4174,6 +4238,7 @@ void draw_coordinate_readout(EditorProject& project, const EditorUi& ui, const C
     auto* draw = ImGui::GetWindowDrawList();
     const ImVec2 padding{8.0F, 6.0F};
     const auto line_height = ImGui::GetTextLineHeight();
+    for (auto& line : lines) line.text = tr_text(line.text);
     float width = 0.0F;
     for (const auto& line : lines) width = std::max(width, ImGui::CalcTextSize(line.text.c_str()).x);
     const ImVec2 box{width + padding.x * 2.0F, line_height * static_cast<float>(lines.size()) + padding.y * 2.0F};
@@ -4811,7 +4876,11 @@ void handle_editor_hotkeys(
         {EditorAction::WindowProperties, &ui.show_properties_window},
     };
     for (const auto& [action, flag] : window_actions) {
-        if (action_pressed(ui, action)) *flag = !*flag;
+        if (action_pressed(ui, action)) {
+            *flag = !*flag;
+            if (*flag && flag == &ui.show_preferences_window) ui.focus_preferences = 3;
+            if (*flag && flag == &ui.show_shortcuts_window) ui.focus_shortcuts = 3;
+        }
     }
     if (action_pressed(ui, EditorAction::ToggleShadows)) { ui.render_shadows = !ui.render_shadows; save_preferences(ui); }
     if (action_pressed(ui, EditorAction::ToggleSky)) { ui.render_sky = !ui.render_sky; save_preferences(ui); }
@@ -4823,9 +4892,14 @@ void handle_editor_hotkeys(
             {EditorAction::ToolErase, BuildingTool::ItemSet},
         };
         for (const auto& [action, tool] : building_tool_actions) {
-            // Alpha 24 has no anchor and no item sets.
-            const bool missing = project_is_alpha24(project) && (tool == BuildingTool::Anchor || tool == BuildingTool::ItemSet);
-            if (!missing && action_pressed(ui, action)) ui.building_tool = tool;
+            if (!alpha24_building_mode(project, ui) && action_pressed(ui, action)) ui.building_tool = tool;
+        }
+        if (alpha24_building_mode(project, ui)) {
+            constexpr EditorAction keys[] = {EditorAction::ToolSelect, EditorAction::ToolBuilding, EditorAction::ToolRoad,
+                EditorAction::ToolPiece, EditorAction::ToolErase};
+            for (std::size_t i = 0; i < std::size(keys); ++i) {
+                if (action_pressed(ui, keys[i])) pick_alpha24_building_tool(ui, alpha24_building_tools[i]);
+            }
         }
     }
     if (ui.tab == EditorTab::Blocks) {
@@ -5013,6 +5087,11 @@ void handle_editor_hotkeys(
             }
             if (ui.building_tool != BuildingTool::ItemSet) ui.building_selection.clear();
             if (changed) mark_building_changed(project, ui);
+        }
+        // With the other Alpha 24 tools, PgUp/PgDn go from floor to floor.
+        if (alpha24_building_mode(project, ui) && ui.building_tool != BuildingTool::Select && ui.building_tool != BuildingTool::Move) {
+            if (action_pressed(ui, EditorAction::NudgeUp)) step_alpha24_floor(project, ui, 1);
+            if (action_pressed(ui, EditorAction::NudgeDown)) step_alpha24_floor(project, ui, -1);
         }
         // The arrow keys and PgUp/PgDn move the selected blocks one cell.
         if (!occupied.empty() && (ui.building_tool == BuildingTool::Select || ui.building_tool == BuildingTool::Move)) {
@@ -5210,8 +5289,13 @@ void draw_viewport_context_menu(EditorProject& project, EditorUi& ui, Camera3D& 
                 {BuildingTool::Erase, "Erase blocks"}, {BuildingTool::PaintTexture, "Paint faces"}, {BuildingTool::Anchor, "Move anchor"},
                 {BuildingTool::ItemSet, "Place item set"}};
             for (const auto& [tool, name] : tools) {
-                if (project_is_alpha24(project) && (tool == BuildingTool::Anchor || tool == BuildingTool::ItemSet)) continue;
+                if (alpha24_building_mode(project, ui)) break;
                 if (ImGui::MenuItem(name, nullptr, ui.building_tool == tool)) ui.building_tool = tool;
+            }
+            if (alpha24_building_mode(project, ui)) {
+                for (const auto& entry : alpha24_building_tools) {
+                    if (ImGui::MenuItem(entry.name, nullptr, alpha24_building_tool_active(ui, entry))) pick_alpha24_building_tool(ui, entry);
+                }
             }
             ImGui::EndMenu();
         }
@@ -7007,6 +7091,16 @@ int run_editor_app() {
 
         if (ImGui::BeginMainMenuBar()) {
             if (ImGui::BeginMenu("Rosa Builder")) {
+                // In both languages, so it can be found from either.
+                if (::ImGui::BeginMenu("Language / Idioma")) {
+                    for (const auto& [language, name] : {std::pair{UiLanguage::English, "English"}, std::pair{UiLanguage::Portuguese, "Portugu\xC3\xAAs"}}) {
+                        if (::ImGui::MenuItem(name, nullptr, ui_language() == language)) {
+                            set_ui_language(language);
+                            save_preferences(ui);
+                        }
+                    }
+                    ImGui::EndMenu();
+                }
                 if (ImGui::MenuItem("About Rosa Builder")) ui.show_about_window = true;
                 ImGui::EndMenu();
             }
@@ -7176,7 +7270,10 @@ int run_editor_app() {
                     ui.selected_piece_voxel.reset();
                 }
                 ImGui::Separator();
-                if (ImGui::MenuItem(ICON_FA_GEAR " Preferences...", action_shortcut_label(ui, EditorAction::WindowPreferences).c_str())) ui.show_preferences_window = true;
+                if (ImGui::MenuItem(ICON_FA_GEAR " Preferences...", action_shortcut_label(ui, EditorAction::WindowPreferences).c_str())) {
+                    ui.show_preferences_window = true;
+                    ui.focus_preferences = 3;
+                }
                 ImGui::EndMenu();
             }
             if (ImGui::BeginMenu("View", project.has_value())) {
@@ -7209,7 +7306,9 @@ int run_editor_app() {
                 ImGui::Separator();
                 // Preferences is under Edit. The graphics debug overlay is a developer
                 // tool, so it stays on its key only (listed under Shortcuts).
-                ImGui::MenuItem(ICON_FA_KEYBOARD " Keyboard shortcuts", action_shortcut_label(ui, EditorAction::WindowShortcuts).c_str(), &ui.show_shortcuts_window);
+                if (ImGui::MenuItem(ICON_FA_KEYBOARD " Keyboard shortcuts", action_shortcut_label(ui, EditorAction::WindowShortcuts).c_str(), &ui.show_shortcuts_window)) {
+                    ui.focus_shortcuts = 3;
+                }
                 ImGui::Separator();
                 ImGui::TextDisabled("Drag a window's title or tab to move or dock it.");
                 if (ImGui::MenuItem(ICON_FA_TABLE_COLUMNS " Reset window layout")) {
@@ -7255,7 +7354,7 @@ int run_editor_app() {
         if (ImGui::BeginViewportSideBar("##StatusBar", ImGui::GetMainViewport(), ImGuiDir_Down, ImGui::GetFrameHeight(),
                 ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_MenuBar)) {
             if (ImGui::BeginMenuBar()) {
-                ImGui::TextDisabled("%s", status_history.empty() ? "Ready" : status_history.front().c_str());
+                ImGui::TextDisabled("%s", tr_text(status_history.empty() ? "Ready" : status_history.front()).c_str());
                 if (!status_history.empty() && ImGui::IsItemHovered()) {
                     ImGui::BeginTooltip();
                     for (const auto& message : status_history) ImGui::TextUnformatted(message.c_str());
@@ -7337,8 +7436,6 @@ int run_editor_app() {
                 ImGui::DockBuilderDockWindow("###Assets", bottom);
                 // Small reference windows open as tabs next to Properties.
                 ImGui::DockBuilderDockWindow("###Changes", right);
-                ImGui::DockBuilderDockWindow("###Shortcuts", right);
-                ImGui::DockBuilderDockWindow("###Preferences", right);
                 ImGui::DockBuilderFinish(dock_id);
                 scene_dock_id = center;
             } else if (const auto* center = ImGui::DockBuilderGetCentralNode(dock_id)) {
@@ -8128,6 +8225,11 @@ int run_editor_app() {
                     if (const auto* asset = find_building_asset(*project, name)) {
                         ui.selected_building = static_cast<std::size_t>(asset - project->buildings.data());
                     }
+                }
+                if (const char* language = std::getenv("PAFTA_LANGUAGE")) set_ui_language(std::string_view{language} == "pt" ? UiLanguage::Portuguese : UiLanguage::English);
+                if (screenshot_tab == "buildings_floor") {
+                    ui.tab = EditorTab::Buildings;
+                    show_alpha24_floor(*project, ui, 1);
                 }
                 if (screenshot_tab == "buildings_items") {
                     ui.tab = EditorTab::Buildings;

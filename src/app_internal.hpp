@@ -850,6 +850,8 @@ struct BlockToolConfig {
     std::uint32_t rotation{};
     // Buildblock template (cell_type) for the room's walls, written with the inside layer.
     std::size_t buildblock_index{};
+    // Alpha 24: the colour word the outside gets, taken from a block (take_alpha24_look).
+    std::uint32_t alpha24_color{};
     // The material (from building.materials) for each texture slot 0..7 of each set.
     std::array<std::size_t, 8> exterior_textures{};
     std::array<std::size_t, 8> interior_textures{};
@@ -996,6 +998,7 @@ struct EditorUi {
     bool map_export_requested{};
     bool show_shortcuts_window{};
     bool show_preferences_window{};
+    int focus_preferences{}, focus_shortcuts{}; // frames left to bring the window to the front
     bool show_about_window{};
     bool show_graphics_debug{};
     // Which workspace windows are open. Saved in the preferences, so a window you
@@ -1129,6 +1132,7 @@ struct EditorUi {
     std::array<char, 64> new_item_set_name{};
     // Place Block tool settings (like editor.exe's block panel).
     BlockToolConfig block_config{};
+    std::string alpha24_look_building; // whose look block_config has
     // Paint Texture tool: the material it writes and which side (outside or inside
     // texture slots) it paints.
     std::vector<std::size_t> selected_materials;
@@ -1870,6 +1874,37 @@ const RenderTexture2D* item_set_thumbnail(EditorProject& project, const std::str
 void invalidate_buildblock_preview_scene(EditorProject& project);
 const BuildblockPreviewScene& buildblock_preview_scene(EditorProject& project, std::size_t index);
 void draw_building_inspector(EditorProject& project, EditorUi& ui, std::string& status);
+// Alpha 24's building tools, in the order of the toolbar and of the keys 1 to 5.
+// Walls and Paint are the same tool for the rest of the editor.
+struct Alpha24BuildingTool {
+    const char* icon;
+    const char* name;
+    BuildingTool tool;
+    bool walls;
+};
+inline constexpr std::array<Alpha24BuildingTool, 6> alpha24_building_tools{{
+    {ICON_FA_ARROW_POINTER, "Select", BuildingTool::Select, false},
+    {ICON_FA_ARROWS_UP_DOWN_LEFT_RIGHT, "Move", BuildingTool::Move, false},
+    {ICON_FA_SQUARE_PLUS, "Add", BuildingTool::PlaceBlock, false},
+    {ICON_FA_ERASER, "Erase", BuildingTool::Erase, false},
+    {ICON_FA_DOOR_OPEN, "Walls", BuildingTool::PaintTexture, true},
+    {ICON_FA_PAINTBRUSH, "Paint", BuildingTool::PaintTexture, false},
+}};
+// What Add places in Alpha 24. Custom is what only the advanced settings can make.
+enum class Alpha24Add { Room, Solid, Piece, Custom };
+Alpha24Add alpha24_add_kind(const BlockToolConfig& config);
+void set_alpha24_add_kind(BlockToolConfig& config, Alpha24Add kind);
+// Makes the blocks to place look like `cell`.
+void take_alpha24_look(BlockToolConfig& config, const SbbCell& cell);
+bool alpha24_building_tool_active(const EditorUi& ui, const Alpha24BuildingTool& entry);
+void pick_alpha24_building_tool(EditorUi& ui, const Alpha24BuildingTool& entry);
+// The open building is an Alpha 24 one, in an Alpha 24 city.
+bool alpha24_building_mode(const EditorProject& project, const EditorUi& ui);
+// Shows one floor, open from above, with Add and Erase on it.
+// Goes one floor up or down (from the whole building: to the top or the ground floor).
+// With Add, the level above the top floor too.
+void step_alpha24_floor(EditorProject& project, EditorUi& ui, int step);
+void show_alpha24_floor(EditorProject& project, EditorUi& ui, int floor);
 // A 1x1x1 cube block, selected in the Blocks tab.
 void create_new_block(EditorProject& project, EditorUi& ui, std::string& status);
 void draw_block_inspector(EditorProject& project, EditorUi& ui, std::string& status);
