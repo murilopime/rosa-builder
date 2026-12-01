@@ -1811,6 +1811,8 @@ bool move_city_road_alone(SbcMap& map, std::size_t street_index, std::int32_t dx
 // Wall type painting: the cell side (0 N, 1 E, 2 S, 3 W) a click sets, and setting it
 // to ui.paint_code (adding an empty neighbour cell record when the side is stored there).
 int building_pick_side(const SbbBuilding& building, const BuildingFacePick& pick);
+SbbCell* building_cell_at(SbbBuilding& building, std::uint32_t x, std::uint32_t y, std::uint32_t z);
+std::uint32_t* building_wall(SbbBuilding& building, std::uint32_t x, std::uint32_t y, std::uint32_t z, int side);
 // The brush the active tool uses, or nullptr when it has none.
 BrushMode* active_brush(EditorUi& ui);
 std::optional<std::size_t> fill_building_cell(EditorProject& project, EditorUi& ui, GridCell at, std::string& status);

@@ -3763,7 +3763,8 @@ void add_native_interior_room(
     const SblTemplate* template_file,
     float cx,
     float cy,
-    float cz) {
+    float cz,
+    bool alpha24 = false) {
     const auto unit = buffer.unit_size;
     const Vec3 base{cx - unit * 0.5F, cy - unit * 0.5F, cz - unit * 0.5F};
     const auto at = [&](float x, float y, float z) { return Vec3{base.x + x * unit, base.y + y * unit, base.z + z * unit}; };
@@ -3908,7 +3909,9 @@ void add_native_interior_room(
             }
         }
         if (opening) {
-            constexpr std::uint32_t kFrameSlot = 6U;
+            // Alpha 24 has no frame texture: a window's frame has the outer wall's, and a doorway's the room's.
+            const std::uint32_t kFrameSlot = !alpha24 ? 6U : layer->portal_type == 1U ? wall_slot(faces[side])
+                : 8U + static_cast<std::uint32_t>(material_slot_for_cell_side(faces[side]));
             const auto& o = *opening;
             const auto along = quad_uvs(o.x, o.width, 0.0F, inset);
             const auto up = quad_uvs(o.y, o.height, 0.0F, inset);
@@ -3928,7 +3931,7 @@ void add_native_interior_room(
             box(rect->x, rect->max_x, rect->y, rect->max_y, d0, d1, slot);
         }
         if (layer->portal_type == 0U || side < 2U) {
-            const auto depth = layer->portal_type == 1U ? 1.0F / 256.0F : 1.0F / 64.0F;
+            const auto depth = alpha24 ? 1.0F / 32.0F : layer->portal_type == 1U ? 1.0F / 256.0F : 1.0F / 64.0F;
             for (const auto& window : layer->windows) {
                 if (const auto rect = rect_of(window.x, window.width, window.y, window.height)) {
                     add_surface(facing(rect->x, rect->max_x, rect->y, rect->max_y, depth),
@@ -3939,13 +3942,76 @@ void add_native_interior_room(
     }
 }
 
+const std::vector<NamedBuildblockTemplate>& alpha24_openings() {
+    // Where each opening lies in its wall, counted along the wall in the direction the
+    // game turns its walls: start, width, bottom, height.
+    struct Opening { float x, width, y, height; };
+    static const std::vector<NamedBuildblockTemplate> kinds = [] {
+        constexpr Opening none{0.0F, 0.0F, 0.0F, 0.0F};
+        const std::array<std::pair<const char*, std::array<Opening, 5>>, 4> table{{
+            {"test", {{{0.125F, 0.75F, 0.125F, 0.5F}, {0.125F, 0.75F, 0.125F, 0.875F}, {0.125F, 0.75F, 0.0F, 0.625F},
+                {0.25F, 0.25F, 0.125F, 0.5F}, {0.25F, 0.5F, 0.25F, 0.375F}}}},
+            {"test2", {{{0.125F, 0.75F, 0.125F, 0.5F}, {0.125F, 0.875F, 0.125F, 0.625F}, {0.0F, 0.875F, 0.125F, 0.625F},
+                {0.0F, 1.0F, 0.125F, 0.625F}, none}}},
+            {"glassonly", {{{0.0F, 1.0F, 0.0F, 1.0F}, {0.125F, 0.875F, 0.0F, 1.0F}, {0.0F, 0.875F, 0.0F, 1.0F},
+                {0.125F, 0.75F, 0.0F, 1.0F}, none}}},
+            {"parking", {{{0.0F, 1.0F, 0.1875F, 0.3125F}, {0.125F, 0.875F, 0.1875F, 0.3125F}, {0.0F, 0.75F, 0.1875F, 0.3125F},
+                {0.125F, 0.875F, 0.0F, 0.875F}, {0.0F, 0.875F, 0.0F, 0.875F}}}},
+        }};
+        std::vector<NamedBuildblockTemplate> result;
+        for (std::size_t kind = 0; kind < table.size(); ++kind) {
+            NamedBuildblockTemplate entry{table[kind].first, {}};
+            for (std::size_t i = 0; i < 10U; ++i) {
+                SblLayer layer{};
+                layer.index = i;
+                if (i < table[kind].second.size() && table[kind].second[i].width > 0.0F) {
+                    const auto& o = table[kind].second[i];
+                    // The newer game counts x from the other end.
+                    layer.bounds = {1.0F - (o.x + o.width), o.width, o.y, o.height};
+                    if (kind != 3U) layer.windows.push_back({.x = layer.bounds[0], .width = layer.bounds[1], .y = layer.bounds[2], .height = layer.bounds[3]});
+                } else if (i == 8U) {
+                    layer.portal_type = 1U;
+                    layer.bounds = {0.3125F, 0.375F, 0.0F, 0.625F};
+                } else if (i == 9U) {
+                    layer.bounds = {0.3125F, 0.375F, 0.0625F, 0.5625F};
+                } else {
+                    layer.bounds = {0.0F, 1.0F, 0.0F, 1.0F}; // Walls that do not exist are open.
+                }
+                entry.template_file.layers.push_back(std::move(layer));
+            }
+            result.push_back(std::move(entry));
+        }
+        return result;
+    }();
+    return kinds;
+}
+
+// The building with its walls in the newer game's codes, over alpha24_openings.
+SbbBuilding alpha24_as_newer(const SbbBuilding& source) {
+    auto building = source;
+    building.block_names.clear();
+    for (const auto& kind : alpha24_openings()) building.block_names.push_back(kind.name);
+    for (auto& cell : building.cells) {
+        for (auto* wall : {&cell.exterior_portal_face(), &cell.interior_portal_face()}) {
+            const auto code = *wall;
+            *wall = code >= 1U && code <= 8U ? code + 2U : code == 9U ? 1U : code == 10U ? 11U
+                : code == 11U ? 2U : code == 12U ? 12U : 0U;
+        }
+    }
+    return building;
+}
+
 BuildingRenderBuffer build_native_building_render_buffer(
-    const SbbBuilding& building,
+    const SbbBuilding& source,
     const std::vector<NamedBlockMesh>& block_meshes,
-    const std::vector<NamedBuildblockTemplate>& buildblock_templates,
+    const std::vector<NamedBuildblockTemplate>& source_templates,
     std::optional<std::uint32_t> floor,
     bool roofs,
     std::int32_t turns) {
+    const bool alpha24 = sbb_is_alpha24(source.version);
+    const auto converted = alpha24 ? alpha24_as_newer(source) : SbbBuilding{};
+    const auto& building = alpha24 ? converted : source;
+    const auto& buildblock_templates = alpha24 ? alpha24_openings() : source_templates;
     PAFTA_PROFILE_FUNCTION();
     BuildingRenderBuffer buffer;
     const auto unit_size = buffer.unit_size;
@@ -4091,7 +4157,8 @@ BuildingRenderBuffer build_native_building_render_buffer(
                 if (other == nullptr) return 0U;
                 return north_word ? other->exterior_portal_face() : other->interior_portal_face();
             };
-            const auto wall_code = [](std::uint32_t code) { return code == 1U || (code >= 3U && code <= 15U); };
+            // In Alpha 24, doors (11 and 12 here) do not close a neighbour's corner.
+            const auto wall_code = [alpha24](std::uint32_t code) { return code == 1U || (code >= 3U && code <= (alpha24 ? 10U : 15U)); };
             std::array<std::uint32_t, 4> codes{
                 cell.exterior_portal_face(),
                 code_at(1, 0, false),
@@ -4111,7 +4178,7 @@ BuildingRenderBuffer build_native_building_render_buffer(
             // Hiding roofs hides the top rooms' ceilings too, or they would still cover the rooms.
             const bool ceiling = roofs && (above == nullptr || !above->occupied || above->exterior_block() == 0U ||
                 above->interior_block() == 0U || above->placed_flag() != 0U);
-            add_native_interior_room(buffer, vertex_indices, cell, codes, ceiling, template_file, cx, cy, cz);
+            add_native_interior_room(buffer, vertex_indices, cell, codes, ceiling, template_file, cx, cy, cz, alpha24);
             // The room tags its own slots; here the cell is its position.
             for (; tagged < buffer.triangles.size(); ++tagged) buffer.triangles[tagged].cell = cell_index;
         }
@@ -4147,7 +4214,9 @@ BuildingRenderBuffer build_native_building_render_buffer(
             native_sides,
             east,
             south,
-            template_file,
+            // Alpha 24 only opens the walls of rooms, empty cells, and garage doors.
+            alpha24 && interior_payload && (interior_payload->index >= building.piece_names.size() ||
+                building.piece_names[interior_payload->index] != "garagedoor") ? nullptr : template_file,
             [&](BuildingFaceSide side) {
                 tag(static_cast<std::uint32_t>(material_slot_for_cell_side(side)));
                 return material_for_cell_side(cell, side);

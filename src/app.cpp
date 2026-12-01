@@ -1142,6 +1142,50 @@ std::string block_config_problem(const SbbBuilding& building, const BlockToolCon
     return {};
 }
 
+// The wall between a cell and its neighbour (side 0 N, 1 E, 2 S, 3 W). East and south
+// walls are kept by the next cell, which is added (empty) when it is missing. nullptr
+// outside the grid.
+std::uint32_t* building_wall(SbbBuilding& building, std::uint32_t x, std::uint32_t y, std::uint32_t z, int side) {
+    if (side == 1) ++x;
+    if (side == 2) ++z;
+    if (x >= supported_sbb_grid_side || z >= supported_sbb_grid_side) return nullptr;
+    auto* cell = building_cell_at(building, x, y, z);
+    if (cell == nullptr) {
+        SbbCell blank{};
+        blank.index = building.cells.size();
+        blank.x = x;
+        blank.y = y;
+        blank.z = z;
+        blank.shorts.fill(0xffffU);
+        building.cells.push_back(blank);
+        cell = &building.cells.back();
+    }
+    return side == 0 || side == 2 ? &cell->exterior_portal_face() : &cell->interior_portal_face();
+}
+
+// Alpha 24 buildings have walls where blocks meet empty cells. After a block is placed
+// or erased, its sides get a window wall where exactly one of the two cells is filled,
+// and none where both or neither are. Placing keeps the solid walls and doors that are
+// already there (9 and up); erasing clears them.
+void update_alpha24_walls(SbbBuilding& building, std::uint32_t x, std::uint32_t y, std::uint32_t z) {
+    if (!sbb_is_alpha24(building.version)) return;
+    const auto filled = [&](std::int64_t cx, std::int64_t cz) {
+        if (cx < 0 || cz < 0) return false;
+        const auto* cell = building_cell_at(building, static_cast<std::uint32_t>(cx), y, static_cast<std::uint32_t>(cz));
+        return cell != nullptr && cell->exterior_block() != 0U;
+    };
+    const bool here = filled(x, z);
+    const std::array<std::pair<int, int>, 4> steps{{{0, -1}, {1, 0}, {0, 1}, {-1, 0}}};
+    for (int side = 0; side < 4; ++side) {
+        const auto [dx, dz] = steps[static_cast<std::size_t>(side)];
+        const bool there = filled(std::int64_t{x} + dx, std::int64_t{z} + dz);
+        auto* wall = building_wall(building, x, y, z, side);
+        if (wall == nullptr || (here && *wall >= 9U)) continue;
+        if (here == there) *wall = 0U;
+        else if (!here || *wall == 0U) *wall = 1U;
+    }
+}
+
 // Writes the turned-on layers of the Place Block settings into a cell, like
 // BuildingTool_WriteCellFromCurrentSelection @1400672a0 does: the exterior word
 // and its texture set (slots 0..7), then the interior word, cell type, placed
@@ -1172,7 +1216,8 @@ void apply_block_config(SbbCell& cell, const BlockToolConfig& config, SbbBuildin
     if (config.interior) {
         cell.interior_block() = word(config.interior_piece, config.interior_piece_block, kSolidInteriorBlock);
         cell.cell_type() = static_cast<std::uint32_t>(
-            building.block_names.empty() ? 0U : std::min(config.buildblock_index, building.block_names.size() - 1U));
+            sbb_is_alpha24(building.version) ? std::min<std::size_t>(config.buildblock_index, 3U)
+            : building.block_names.empty() ? 0U : std::min(config.buildblock_index, building.block_names.size() - 1U));
         cell.placed_flag() = config.room_floor ? 1U : 0U;
         for (std::size_t slot = 0; slot < 8; ++slot) cell.shorts[8 + slot] = material(config.interior_textures[slot]);
     }
@@ -1193,6 +1238,10 @@ std::optional<std::size_t> fill_building_cell(EditorProject& project, EditorUi& 
     }
     if (const auto problem = block_config_problem(building, ui.block_config, project); !problem.empty()) {
         status = problem;
+        return std::nullopt;
+    }
+    if (sbb_is_alpha24(building.version) && (at[0] < 0 || at[1] < 0 || at[2] < 0)) {
+        status = "an Alpha 24 building cannot grow past its corner";
         return std::nullopt;
     }
     const auto coordinate = shift_sbb_grid_for_cell(building, at[0] + std::int64_t{building.anchor_x},
@@ -1221,10 +1270,13 @@ std::optional<std::size_t> fill_building_cell(EditorProject& project, EditorUi& 
         status = "that cell is already filled";
         return std::nullopt;
     }
+    const bool was_filled = target->exterior_block() != 0U;
     apply_block_config(*target, ui.block_config, building, project);
+    const auto target_index = static_cast<std::size_t>(target - building.cells.data());
+    if (!was_filled && target->exterior_block() != 0U) update_alpha24_walls(building, x, y, z); // May add cells.
     mark_building_changed(project, ui);
-    status = "placed block at [" + std::to_string(target->x) + "," + std::to_string(target->y) + "," + std::to_string(target->z) + "]";
-    return static_cast<std::size_t>(target - building.cells.data());
+    status = "placed block at [" + std::to_string(x) + "," + std::to_string(y) + "," + std::to_string(z) + "]";
+    return target_index;
 }
 
 // The cell Add Block aims at, counted from the anchor. With a level, the cursor's
@@ -1328,6 +1380,8 @@ void erase_building_cells(EditorProject& project, EditorUi& ui, const std::vecto
         auto* cell = building_cell_at(building, static_cast<std::uint32_t>(x), static_cast<std::uint32_t>(y), static_cast<std::uint32_t>(z));
         if (cell == nullptr || !cell->occupied) continue;
         clear_sbb_cell(*cell);
+        if (sbb_is_alpha24(building.version)) std::fill(cell->alpha24.begin() + 1, cell->alpha24.end(), 0U);
+        update_alpha24_walls(building, static_cast<std::uint32_t>(x), static_cast<std::uint32_t>(y), static_cast<std::uint32_t>(z));
         ++erased;
     }
     if (erased == 0U) return;
@@ -1353,6 +1407,13 @@ void move_selected_building_cells(EditorProject& project, EditorUi& ui, std::arr
     auto& building = project.buildings[ui.selected_building].data;
     const auto cells = selected_building_cells(project, ui);
     if (cells.empty()) return;
+    if (sbb_is_alpha24(building.version) && std::ranges::any_of(cells, [&](std::size_t i) {
+            const auto& cell = building.cells[i];
+            return std::int64_t{cell.x} + delta[0] < 0 || std::int64_t{cell.y} + delta[1] < 0 || std::int64_t{cell.z} + delta[2] < 0;
+        })) {
+        status = "an Alpha 24 building cannot grow past its corner";
+        return;
+    }
     const auto moved = move_sbb_cells(building, cells, delta);
     if (!moved) {
         status = "can't move there: a block is in the way or it leaves the 64-cell grid";
@@ -1408,6 +1469,9 @@ std::string building_cell_label(const SbbBuilding& building, const SbbCell& cell
         const auto index = word & 0x3ffU;
         return index < building.piece_names.size() ? building.piece_names[index] : "piece " + std::to_string(index);
     };
+    if (cell.interior_block() == 0xffffU && sbb_is_alpha24(building.version)) {
+        return "Room, " + alpha24_openings()[std::min<std::size_t>(cell.cell_type(), 3U)].name + " openings";
+    }
     if (cell.interior_block() == 0xffffU) {
         return "Buildblock " + (cell.cell_type() < building.block_names.size() ? building.block_names[cell.cell_type()]
                                                                                 : std::to_string(cell.cell_type()));
@@ -1549,6 +1613,30 @@ void paint_building_side_code(EditorProject& project, EditorUi& ui, std::size_t 
     ui.selected_building = std::min(ui.selected_building, project.buildings.size() - 1U);
     auto& building = project.buildings[ui.selected_building].data;
     if (cell_index >= building.cells.size() || side < 0 || side > 3) return;
+    if (sbb_is_alpha24(building.version)) {
+        const auto [x, y, z] = std::tuple{building.cells[cell_index].x, building.cells[cell_index].y, building.cells[cell_index].z};
+        auto* wall = building_wall(building, x, y, z, side);
+        if (wall == nullptr) {
+            status = "this wall's neighbouring cell would be outside the 64-cell building grid";
+            return;
+        }
+        *wall = std::min(ui.paint_code, 12U);
+        // The kind of opening belongs to the cell, so both rooms that share the wall take it.
+        if (ui.paint_code >= 1U && ui.paint_code <= 8U) {
+            const auto kind = static_cast<std::uint32_t>(std::min<std::size_t>(ui.block_config.buildblock_index, 3U));
+            building.cells[cell_index].cell_type() = kind;
+            const std::array<std::pair<int, int>, 4> steps{{{0, -1}, {1, 0}, {0, 1}, {-1, 0}}};
+            const auto nx = std::int64_t{x} + steps[static_cast<std::size_t>(side)].first;
+            const auto nz = std::int64_t{z} + steps[static_cast<std::size_t>(side)].second;
+            if (nx >= 0 && nz >= 0) {
+                auto* other = building_cell_at(building, static_cast<std::uint32_t>(nx), y, static_cast<std::uint32_t>(nz));
+                if (other != nullptr && other->exterior_block() != 0U) other->cell_type() = kind;
+            }
+        }
+        mark_building_changed(project, ui);
+        status = "wall set";
+        return;
+    }
     if (ui.paint_code >= 3U && building.block_names.empty()) {
         status = "add a buildblock to this building first";
         return;
@@ -4980,7 +5068,11 @@ void draw_viewport_context_menu(EditorProject& project, EditorUi& ui, Camera3D& 
             const auto selection = selected_building_cells(project, ui);
             if (ImGui::MenuItem(selection.size() > 1U ? ICON_FA_TRASH " Delete blocks" : ICON_FA_TRASH " Delete block",
                     shortcut(EditorAction::DeleteSelection).c_str())) {
-                for (const auto index : selection) clear_sbb_cell(building.cells[index]);
+                for (const auto index : selection) {
+                    clear_sbb_cell(building.cells[index]);
+                    const auto [cx, cy, cz] = std::tuple{building.cells[index].x, building.cells[index].y, building.cells[index].z};
+                    update_alpha24_walls(building, cx, cy, cz);
+                }
                 ui.building_selection.clear();
                 mark_building_changed(project, ui);
             }

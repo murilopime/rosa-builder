@@ -9,6 +9,7 @@ Rosa Builder is a 3D map editor for **Sub Rosa Alpha 24** (0.24), made by murilo
 - **Lay and delete roads**, with a preview before you click.
 - **Place, move, rotate, copy, and delete buildings.**
 - **Paint the ground**: sidewalks, ramps, blocks, low walls, and posts.
+- **Edit building walls**: windows, glass, doors, and parking gaps, with the game's own wall types.
 - **Save safely**: only the files you changed are written, and the old ones go to `pafta_backups` first.
 
 ## How to use
@@ -20,9 +21,9 @@ Rosa Builder is a 3D map editor for **Sub Rosa Alpha 24** (0.24), made by murilo
 
 ## Not ready yet
 
-- Editing walls and windows. Don't change them in Alpha 24 buildings for now.
+- Some building materials show without their texture.
 - Guards, prizes, and areas inside buildings.
-- The train track is not drawn, and buildings show without windows.
+- The train track is not drawn.
 - Maps saved by the editor still need testing in the game.
 
 ## Build

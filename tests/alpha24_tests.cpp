@@ -83,6 +83,90 @@ Bytes make_sbc() {
     return b;
 }
 
+// The walls of one room: what is drawn for each code, and where.
+void test_walls() {
+    const auto room = [](std::uint32_t code, std::uint32_t kind) {
+        SbbBuilding b;
+        b.version = 10;
+        b.materials = {"concrete"};
+        b.size_x = b.size_y = b.size_z = 1;
+        for (std::uint32_t z = 0; z < 2; ++z) for (std::uint32_t x = 0; x < 2; ++x) {
+            SbbCell cell{};
+            cell.index = b.cells.size();
+            cell.x = x; cell.z = z;
+            b.cells.push_back(cell);
+        }
+        b.cells[0].words = {0x40000000U, 0xffffU, kind, code, 0U, 0U};
+        refresh_sbb_cell_payloads(b.cells[0]);
+        return b;
+    };
+    struct Seen { float glass_min = 9, glass_max = -9, low = 9, high = -9; std::size_t glass = 0, wall = 0; };
+    const auto look = [](const SbbBuilding& b) {
+        Seen seen;
+        const auto buffer = build_native_building_render_buffer(b, {}, {}, std::nullopt, false);
+        for (const auto& t : buffer.triangles) {
+            if (!t.interior) continue;
+            ++(t.city_window_surface ? seen.glass : seen.wall);
+            if (!t.city_window_surface) continue;
+            for (const auto i : t.indices) {
+                const auto& p = buffer.vertices[i].position;
+                seen.glass_min = std::min(seen.glass_min, p.x / 4); seen.glass_max = std::max(seen.glass_max, p.x / 4);
+                seen.low = std::min(seen.low, p.y / 4); seen.high = std::max(seen.high, p.y / 4);
+            }
+        }
+        return seen;
+    };
+    const auto near_to = [](float a, float b) { return std::abs(a - b) < 1e-4F; };
+    require(look(room(0, 0)).wall == 0, "an open side has a wall");
+    require(look(room(9, 0)).wall == 2 && look(room(9, 0)).glass == 0, "a solid wall");
+    const auto off = look(room(4, 0)); // Off the middle: 0.25 to 0.5 from the west end of a north wall.
+    require(off.glass == 2 && near_to(off.glass_min, 0.25F) && near_to(off.glass_max, 0.5F) && near_to(off.low, 0.125F) &&
+        near_to(off.high, 0.625F), "where a window is");
+    const auto glass = look(room(1, 2));
+    require(glass.wall == 0 && glass.glass == 2 && near_to(glass.glass_max, 1.0F), "a glass wall");
+    require(look(room(1, 3)).glass == 0 && look(room(1, 3)).wall > 0, "a parking gap has glass");
+    for (const auto door : {10U, 12U}) require(look(room(door, 0)).glass == 0 && look(room(door, 0)).wall > 0, "a door");
+    require(look(room(6, 0)).wall == 0 && look(room(6, 0)).glass == 0, "an opening that does not exist");
+    auto shown = room(4, 0);
+    const auto kept = shown.cells;
+    (void)build_native_building_render_buffer(shown, {}, {});
+    require(shown.cells == kept, "drawing changed the walls");
+
+    // Painting, placing, and erasing use the Alpha 24 codes.
+    EditorProject project;
+    project.buildings.push_back({});
+    project.buildings[0].name = "house";
+    project.buildings[0].data = room(9, 0);
+    auto& b = project.buildings[0].data;
+    EditorUi ui;
+    std::string status;
+    ui.paint_side_code = true;
+    ui.paint_code = 12;
+    paint_building_side_code(project, ui, 0, 1, status);
+    require(*building_wall(b, 0, 0, 0, 1) == 12 && *building_wall(b, 1, 0, 0, 3) == 12 && b.cells[0].cell_type() == 0, "painting a door");
+    ui.paint_code = 2;
+    ui.block_config.buildblock_index = 2;
+    paint_building_side_code(project, ui, 0, 2, status);
+    require(*building_wall(b, 0, 0, 0, 2) == 2 && b.cells[0].cell_type() == 2, "painting an opening");
+    ui.block_config = {};
+    ui.block_config.interior = true;
+    ui.block_config.buildblock_index = 1;
+    *building_wall(b, 0, 0, 0, 1) = 1;
+    require(fill_building_cell(project, ui, {1, 0, 0}, status).has_value(), "place: " + status);
+    require(*building_wall(b, 0, 0, 0, 1) == 0 && *building_wall(b, 1, 0, 0, 0) == 1 && *building_wall(b, 1, 0, 0, 1) == 1 &&
+        *building_wall(b, 1, 0, 0, 2) == 1 && *building_wall(b, 0, 0, 0, 0) == 9, "walls around a placed block");
+    require(building_cell_at(b, 1, 0, 0)->cell_type() == 1 && b.size_x == 2, "the placed block");
+    require(parse_sbb(rebuild_sbb_alpha24(b, {})).size_x == 2, "the placed block is not written");
+    require(!fill_building_cell(project, ui, {-1, 0, 0}, status) && b.anchor_x == 0, "grew past the corner");
+    erase_building_cells(project, ui, {{1, 0, 0}}, status);
+    require(*building_wall(b, 0, 0, 0, 1) == 1 && *building_wall(b, 1, 0, 0, 0) == 0 && *building_wall(b, 1, 0, 0, 1) == 0 &&
+        *building_wall(b, 1, 0, 0, 2) == 0, "walls around an erased block");
+    (void)rebuild_sbb_alpha24(b, {});
+    auto moved = b;
+    moved.anchor_x = 1;
+    rejects([&] { (void)rebuild_sbb_alpha24(moved, {}); }, "moved anchor");
+}
+
 void test_formats() {
     for (std::uint32_t version = 6; version <= 10; ++version) {
         const auto bytes = make_sbb(version);
@@ -366,6 +450,7 @@ int main() {
     ImGui::CreateContext();
     try {
         test_formats();
+        test_walls();
         test_city();
         write_file_bytes(root / "made/data/city.sbc", make_sbc());
         write_file_bytes(root / "made/data/building/house.sbb", make_sbb(10));

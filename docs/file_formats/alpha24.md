@@ -41,7 +41,20 @@ A cell takes 60 bytes in version 6, 64 in 7 to 9, and 72 in 10. There is no anch
 
 Saving needs no conversion and never writes `city2.sbc` or `test.csx`. Files that would not change are not written. Names keep their leftover bytes after the NUL, so an unchanged file stays byte for byte the same. Replaced files are first copied to `pafta_backups/<milliseconds since 1970>/`. A building keeps its version unless an edit needs a version 10 field. Buildings removed or renamed in the editor keep their old file on disk.
 
-The wall tools of the editor still use the newer game's wall codes. They are not the Alpha 24 ones, so do not change walls of Alpha 24 buildings yet.
+## Walls
+
+A cell keeps its -Z wall and its -X wall. Its other two belong to the next cells. Both rooms beside a wall draw it, each with the opening kind of its own cell.
+
+| Wall | What it is |
+|---|---|
+| 0 | open |
+| 1 to 8 | an opening of the cell's kind; the last ones of a kind do not exist |
+| 9 | solid |
+| 10 | doorway between rooms |
+| 11 | corner strip (the game makes these by itself) |
+| 12 | door to the outside |
+
+`test` and `parking` have five openings, `test2` and `glassonly` four. Parking openings have no glass. Pafta draws them with the rooms of the newer game, after turning the codes into that game's (`alpha24_as_newer`). Placing a block puts opening 1 where it meets empty cells and removes the walls between it and other blocks, except walls 9 and up. Erasing sets the same walls again.
 
 ## In the editor
 

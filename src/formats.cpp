@@ -2466,6 +2466,7 @@ std::vector<std::uint8_t> rebuild_sbb_alpha24(const SbbBuilding& building, const
     }
     // Wall types are the four built-in ones, so names of newer buildblocks mean nothing.
     if (building.block_names.size() > 1) fail("it has buildblocks");
+    if (building.anchor_x != 0 || building.anchor_y != 0 || building.anchor_z != 0) fail("its anchor is not at its corner");
     auto version = building.version;
     auto size_x = building.size_x;
     auto size_y = building.size_y;

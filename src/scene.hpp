@@ -442,6 +442,9 @@ SbbScene build_sbb_scene(
     const SbbBuilding& building,
     const std::vector<NamedBlockMesh>& block_meshes,
     const std::vector<NamedBuildblockTemplate>& buildblock_templates);
+// Alpha 24's four fixed kinds of openings (docs/file_formats/alpha24.md), as buildblocks:
+// faces 0 to 7 are its walls 1 to 8, then the doorway (10) and the outside door (12).
+const std::vector<NamedBuildblockTemplate>& alpha24_openings();
 // The building mesh as the game draws it (city placement, editor view, export).
 // `floor` keeps only that cell level, like the building editor's single-floor view.
 // roofs = false leaves out every outer face that points up and the rooms' own

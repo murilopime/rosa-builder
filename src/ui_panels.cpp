@@ -100,6 +100,51 @@ bool buildblock_picker(const EditorProject& project, const SbbBuilding& building
     return picked.has_value();
 }
 
+// Alpha 24's kinds of openings (an index into alpha24_openings).
+void alpha24_opening_picker(std::size_t& kind) {
+    kind = std::min<std::size_t>(kind, 3U);
+    static constexpr std::array<const char*, 4> names{"Windows (test)", "Wide windows (test2)", "Glass walls (glassonly)", "Parking gaps (parking)"};
+    field_label("Openings");
+    ImGui::SetNextItemWidth(-FLT_MIN);
+    int chosen = static_cast<int>(kind);
+    if (ImGui::Combo("##alpha24_openings", &chosen, names.data(), 4)) kind = static_cast<std::size_t>(chosen);
+}
+
+// Alpha 24's walls for Paint > Wall type: openings of the chosen kind, then the ones
+// every kind has.
+void draw_alpha24_wall_panel(EditorUi& ui) {
+    alpha24_opening_picker(ui.block_config.buildblock_index);
+    struct Choice { std::uint32_t code; std::string name; SblLayer layer; };
+    const auto& layers = alpha24_openings()[ui.block_config.buildblock_index].template_file.layers;
+    SblLayer open{};
+    open.bounds = {0.0F, 1.0F, 0.0F, 1.0F};
+    std::vector<Choice> choices{{0U, "Open: no wall on this side", open}, {9U, "Solid wall", SblLayer{}},
+        {10U, "Doorway between rooms", layers[8]}, {12U, "Door to the outside", layers[9]}};
+    const std::size_t count = ui.block_config.buildblock_index == 1U || ui.block_config.buildblock_index == 2U ? 4U : 5U;
+    for (std::size_t i = 0; i < count; ++i) {
+        auto shown = layers[i];
+        choices.push_back({static_cast<std::uint32_t>(i + 1U), "Opening " + std::to_string(i + 1U), std::move(shown)});
+    }
+    std::size_t selected = choices.size();
+    for (std::size_t i = 0; i < choices.size(); ++i) if (choices[i].code == ui.paint_code) selected = i;
+    if (selected == choices.size()) {
+        selected = 1U;
+        ui.paint_code = choices[selected].code;
+    }
+    ImGui::TextUnformatted("Wall type");
+    GridOptions options{.size = ImGui::GetFrameHeight() * 2.2F, .height = 160.0F};
+    options.paint = [&](std::size_t i, ImDrawList* draw_list, ImVec2 min, ImVec2 max) {
+        draw_buildblock_layer(draw_list, min, max.x - min.x, choices[i].layer);
+    };
+    if (const auto picked = asset_grid("alpha24_wall", choices.size(), selected, options,
+            [&](std::size_t i) { return choices[i].name; }, [](std::size_t) { return Thumb{}; })) {
+        ui.paint_code = choices[*picked].code;
+    }
+    ImGui::Text("%s", choices[selected].name.c_str());
+    ImGui::TextWrapped("Click a wall, or a floor near the side that should get one. An opening sets the kind of both "
+                       "rooms beside it, so their other openings change with it.");
+}
+
 // A building's materials as a grid (a material with no loaded texture shows its name).
 std::optional<std::size_t> material_grid(const EditorProject& project, const char* id, const std::vector<std::string>& materials,
     std::size_t selected, float height) {
@@ -188,6 +233,8 @@ void draw_block_tool_panel(EditorProject& project, EditorUi& ui) {
                 piece_picker("interior_piece", cfg.interior_piece_block);
                 ImGui::TextWrapped("A piece replaces this cell's room, as in the game: no room walls or floor here. "
                                    "Paint > Wall type can still give its sides walls for the rooms next to it.");
+            } else if (sbb_is_alpha24(building.version)) {
+                alpha24_opening_picker(cfg.buildblock_index);
             } else if (!building.block_names.empty()) {
                 ImGui::TextUnformatted("Room walls from buildblock");
                 buildblock_picker(project, building, cfg.buildblock_index);
@@ -252,8 +299,10 @@ void draw_building_inspector(EditorProject& project, EditorUi& ui, std::string& 
     }
     ImGui::Text("Size: %u x %u x %u", building.size_x, building.size_z, building.size_y);
     ImGui::TextDisabled("Size follows blocks. Materials: %zu", building.materials.size());
-    if (ImGui::Button("Move anchor")) ui.building_tool = BuildingTool::Anchor;
-    ImGui::SameLine();
+    if (!sbb_is_alpha24(building.version)) {
+        if (ImGui::Button("Move anchor")) ui.building_tool = BuildingTool::Anchor;
+        ImGui::SameLine();
+    }
     if (ImGui::Button("Anchor at origin")) {
         building.anchor_x = building.anchor_y = building.anchor_z = 0;
         mark_building_changed(project, ui);
@@ -382,10 +431,10 @@ void draw_building_inspector(EditorProject& project, EditorUi& ui, std::string& 
                                };
     std::vector<std::string> buildblock_library;
     for (const auto& asset : project.buildblocks) buildblock_library.push_back(asset.name);
-    name_list("Buildblocks", building.block_names, buildblock_library, true);
+    if (!sbb_is_alpha24(building.version)) name_list("Buildblocks", building.block_names, buildblock_library, true);
     name_list("Pieces", building.piece_names, block_names(project), false);
 
-    if (ImGui::CollapsingHeader("Item sets", ImGuiTreeNodeFlags_DefaultOpen)) {
+    if (!sbb_is_alpha24(building.version) && ImGui::CollapsingHeader("Item sets", ImGuiTreeNodeFlags_DefaultOpen)) {
         ImGui::TextDisabled("Names stored in this building. The game reads definitions from data/itemset/*.sis.");
         // Removing a name clears the blocks that place it and renumbers the blocks that
         // place a later name, since blocks store the name's position in this list.
@@ -587,6 +636,8 @@ void draw_building_inspector(EditorProject& project, EditorUi& ui, std::string& 
                 if (const auto picked = material_grid(project, "paint_material", building.materials, ui.paint_material_index, 140.0F)) {
                     ui.paint_material_index = *picked;
                 }
+            } else if (sbb_is_alpha24(building.version)) {
+                draw_alpha24_wall_panel(ui);
             } else {
                 // Side code 0 leaves the side open, 1 is a plain wall, and 3 and up pick a
                 // face of the block's buildblock, shown as previews.
