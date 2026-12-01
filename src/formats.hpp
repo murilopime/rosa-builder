@@ -510,6 +510,10 @@ std::vector<std::uint8_t> patch_sbl_layer_portal_type(
     std::size_t layer_index,
     std::uint32_t portal_type);
 std::vector<std::uint8_t> rebuild_sbl_block(const SblBlockMesh& block);
+// Whether a cell holds something. In Alpha 24 only a block counts: an empty cell can
+// keep its neighbours' walls, and a floor flag.
+[[nodiscard]] bool sbb_cell_filled(std::uint32_t version, const SbbCell& cell);
+
 // Works out a cell's block references and filled flag again from its words (as
 // parsing does).
 void refresh_sbb_cell_payloads(SbbCell& cell);

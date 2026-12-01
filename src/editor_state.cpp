@@ -173,7 +173,7 @@ std::optional<std::vector<std::size_t>> move_sbb_cells(
     std::array<std::int64_t, 3> low{0, 0, 0};
     std::vector<std::array<std::int64_t, 3>> targets;
     for (const auto index : cells) {
-        if (index >= building.cells.size() || !building.cells[index].occupied) return std::nullopt;
+        if (index >= building.cells.size() || !sbb_cell_filled(building.version, building.cells[index])) return std::nullopt;
         const auto& c = building.cells[index];
         const std::array<std::int64_t, 3> t{std::int64_t{c.x} + delta[0], std::int64_t{c.y} + delta[1], std::int64_t{c.z} + delta[2]};
         if (t[0] > max_filled_sbb_xz || t[1] >= side || t[2] > max_filled_sbb_xz) return std::nullopt;
@@ -184,7 +184,7 @@ std::optional<std::vector<std::size_t>> move_sbb_cells(
     for (const auto& t : targets) {
         if (t[0] < 0 || t[1] < 0 || t[2] < 0) continue;  // past the grid's edge: nothing there yet
         const auto* there = sbb_cell_at(building, static_cast<std::uint32_t>(t[0]), static_cast<std::uint32_t>(t[1]), static_cast<std::uint32_t>(t[2]));
-        if (there != nullptr && there->occupied &&
+        if (there != nullptr && sbb_cell_filled(building.version, *there) &&
             std::ranges::find(cells, static_cast<std::size_t>(there - building.cells.data())) == cells.end()) return std::nullopt;
     }
     if (low != std::array<std::int64_t, 3>{0, 0, 0}) {

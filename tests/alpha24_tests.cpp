@@ -13,6 +13,7 @@
 #include <set>
 #include <cmath>
 #include <stdexcept>
+#include <ranges>
 #include <string>
 
 namespace pafta::app_internal {
@@ -177,6 +178,27 @@ void test_walls() {
 
     // Deleting, and moving: the walls of a block go with it, and the rest are made again.
     require(fill_building_cell(project, ui, {1, 0, 0}, status).has_value(), "place again");
+    {
+        // Loaded from a file, the empty cell east of a block has that block's wall and
+        // may have a floor flag: still empty.
+        EditorProject loaded;
+        loaded.buildings.push_back({});
+        loaded.buildings[0].name = "house";
+        auto& l = loaded.buildings[0].data;
+        l = parse_sbb(rebuild_sbb_alpha24(b, {}));
+        EditorUi other;
+        other.block_config = ui.block_config;
+        auto& empty = *building_cell_at(l, 2, 0, 0);
+        empty.placed_flag() = 1;
+        refresh_sbb_cell_payloads(empty);
+        require(empty.occupied && empty.interior_portal_face() == 1 && occupied_cell_indices(l).size() == 2, "a wall looks like a block");
+        erase_building_cells(loaded, other, {{2, 0, 0}}, status);
+        require(*building_wall(l, 2, 0, 0, 3) == 1, "erasing an empty cell took a wall");
+        auto moving = l;
+        require(move_sbb_cells(moving, {building_cell_at(moving, 1, 0, 0)->index}, {1, 0, 0}).has_value(), "a wall blocked a move");
+        require(fill_building_cell(loaded, other, {2, 0, 0}, status).has_value(), "place beside a loaded block: " + status);
+        require(*building_wall(l, 2, 0, 0, 3) == 0 && !fill_building_cell(loaded, other, {2, 0, 0}, status), "the block placed beside it");
+    }
     delete_building_cell(b, static_cast<std::size_t>(building_cell_at(b, 1, 0, 0) - b.cells.data()));
     require(*building_wall(b, 0, 0, 0, 1) == 1 && *building_wall(b, 1, 0, 0, 1) == 0, "walls around a deleted block");
     require(fill_building_cell(project, ui, {1, 0, 0}, status).has_value(), "place before moving");
@@ -202,6 +224,95 @@ void test_walls() {
         *building_wall(b, 0, 0, 0, 1) == 0 && *building_wall(b, 0, 0, 0, 0) == 0, "walls of blocks moved together");
     move_selected_building_cells(project, ui, {-9, 0, 0}, status);
     require(b.anchor_x == 0 && building_cell_at(b, 1, 0, 2)->exterior_block() != 0U, "moved past the corner");
+
+    {
+        // Rooms and solid blocks side by side.
+        EditorProject made;
+        made.buildings.push_back({});
+        made.buildings[0].name = "house";
+        auto& m = made.buildings[0].data;
+        m = room(9, 0);
+        EditorUi add;
+        const auto put = [&](Alpha24Add kind, std::int32_t x, std::int32_t z) {
+            set_alpha24_add_kind(add.block_config, kind);
+            require(fill_building_cell(made, add, {x, 0, z}, status).has_value(), "side by side: " + status);
+        };
+        put(Alpha24Add::Solid, 1, 0);
+        require(*building_wall(m, 0, 0, 0, 1) == 9, "no wall between a room and a solid block");
+        put(Alpha24Add::Solid, 2, 0);
+        require(*building_wall(m, 1, 0, 0, 1) == 0, "a wall between solid blocks");
+        put(Alpha24Add::Room, 3, 0);
+        require(*building_wall(m, 3, 0, 0, 3) == 9, "no wall between a solid block and a room");
+        add.block_config.alpha24_plain_walls = true;
+        put(Alpha24Add::Room, 4, 0);
+        require(*building_wall(m, 4, 0, 0, 3) == 0 && *building_wall(m, 4, 0, 0, 1) == 9, "plain walls");
+        put(Alpha24Add::Room, 5, 0);
+        require(*building_wall(m, 5, 0, 0, 3) == 0 && *building_wall(m, 5, 0, 0, 0) == 9, "dragging plain rooms left walls between them");
+        add.block_config.alpha24_join = false;
+        put(Alpha24Add::Room, 6, 0);
+        require(*building_wall(m, 6, 0, 0, 3) == 9, "a room apart");
+        *building_wall(m, 6, 0, 0, 1) = 12;
+        add.block_config.alpha24_join = true;
+        put(Alpha24Add::Room, 7, 0);
+        require(*building_wall(m, 7, 0, 0, 3) == 12, "placing took a door");
+        add.block_config.apply_to_clicked = true;
+        put(Alpha24Add::Room, 2, 0);
+        require(*building_wall(m, 2, 0, 0, 3) == 9 && *building_wall(m, 2, 0, 0, 1) == 0 && *building_wall(m, 2, 0, 0, 0) == 9, "a solid block made a room");
+        put(Alpha24Add::Solid, 2, 0);
+        require(*building_wall(m, 2, 0, 0, 3) == 0 && *building_wall(m, 2, 0, 0, 1) == 9, "a room made solid");
+        const auto seen = build_native_building_render_buffer(m, {}, {}, 0U, false);
+        require(std::ranges::any_of(seen.triangles, [&](const auto& t) {
+            return t.cell == building_cell_at(m, 2, 0, 0)->index &&
+                std::ranges::all_of(t.indices, [&](auto i) { return seen.vertices[i].position.y > 3.9F; });
+        }), "a solid block has no top with the roofs hidden");
+        (void)rebuild_sbb_alpha24(m, {});
+    }
+
+    {
+        // Materials are picked by name, and the list looks after itself.
+        EditorProject made;
+        made.buildings.push_back({});
+        made.buildings[0].name = "house";
+        auto& m = made.buildings[0].data;
+        m = room(9, 0);
+        m.cells[0].shorts.fill(0);
+        EditorUi use;
+        require(use_building_material(made, use, "Concrete") == 0U && use_building_material(made, use, "brick") == 1U &&
+            use_building_material(made, use, "red") == 2U && m.materials.size() == 3, "using a material");
+        m.cells[0].shorts[2] = 2;
+        use.paint_material_index = 2;
+        require(building_material_uses(m) == std::vector<std::size_t>{15, 0, 1}, "counting materials");
+        remove_unused_materials(made, use);
+        require(m.materials == std::vector<std::string>{"concrete", "red"} && m.cells[0].shorts[2] == 1 && m.cells[0].shorts[0] == 0 &&
+            use.paint_material_index == 1, "removing unused materials");
+        swap_building_material(made, use, 0, "tile");
+        require(m.materials[0] == "tile" && m.cells[0].shorts[0] == 0, "swapping for a new material");
+        swap_building_material(made, use, 0, "RED");
+        require(m.materials == std::vector<std::string>{"red"} && building_material_uses(m)[0] == 16, "swapping for one it has");
+        // The texture of new blocks, and of the selected one.
+        const auto tile = use_building_material(made, use, "tile");
+        set_alpha24_add_kind(use.block_config, Alpha24Add::Room);
+        set_alpha24_add_material(use.block_config, 0, 0U);
+        set_alpha24_add_material(use.block_config, 2, *tile);
+        require(fill_building_cell(made, use, {4, 0, 0}, status).has_value(), "place a textured block: " + status);
+        const auto& textured = *building_cell_at(m, 4, 0, 0);
+        require(std::ranges::all_of(textured.shorts | std::views::take(8), [](auto s) { return s == 0; }) &&
+            std::ranges::all_of(textured.shorts | std::views::drop(8), [&](auto s) { return s == *tile; }), "the texture of a new block");
+        use.selected_building_cell = 1;
+        set_selected_material(made, use, 1, 4, *tile);
+        require(building_cell_at(m, 4, 0, 0)->shorts[1] == *tile && building_cell_at(m, 4, 0, 0)->shorts[5] == 0 && m.cells[0].shorts[1] == 0,
+            "the material of one block");
+        m.cells.clear();
+        remove_unused_materials(made, use);
+        require(m.materials.size() == 1, "removed the last material");
+    }
+    ui.building_show_below = true;
+    ui.building_view_floor_only = true;
+    ui.building_view_floor = 2;
+    require(!alpha24_floor_below(project, ui) || *alpha24_floor_below(project, ui) == 1U, "the floor below");
+    ui.building_view_floor = 0;
+    require(!alpha24_floor_below(project, ui), "a floor below the ground");
+    ui.building_show_below = ui.building_view_floor_only = false;
 
     // The kinds of block Add places, and their look.
     for (const auto kind : {Alpha24Add::Solid, Alpha24Add::Piece, Alpha24Add::Room}) {

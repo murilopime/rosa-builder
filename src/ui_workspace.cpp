@@ -301,7 +301,7 @@ void draw_piece_brush(EditorProject& project, EditorUi& ui, std::string& status)
 }
 
 // A one-line hint for the active tool, drawn under the toolbar.
-const char* tool_hint(const EditorUi& ui) {
+const char* tool_hint(const EditorProject& project, const EditorUi& ui) {
     if (ui.tab == EditorTab::Blocks) {
         if (ui.block_paint_faces) return "Choose a texture in Assets > Textures. Click a patch or box to paint the displayed slot.";
         if (ui.block_erase_faces) return "Click a box side to remove it, or a patch to delete it. Turn sides back on under Box > Sides.";
@@ -316,7 +316,9 @@ const char* tool_hint(const EditorUi& ui) {
             case BuildingTool::Select: return "Click a block, Shift+click or drag a box for more. Delete removes them.";
             case BuildingTool::Move: return "Select blocks like Select, then drag an arrow to move them. Esc puts them back.";
             case BuildingTool::Erase: return "Click or drag over blocks to remove them. Brush: single, drag, box, or circle; the lock keeps it on one floor.";
-            case BuildingTool::PlaceBlock: return "Click a face to add a block against it. R turns a piece. Brush: single, drag, box, or circle; the lock keeps it on one floor.";
+            case BuildingTool::PlaceBlock:
+                if (alpha24_building_mode(project, ui)) return "Green: it fits. Red: the place is taken. Drag to add several; the lock keeps you on one floor.";
+                return "Click a face to add a block against it. R turns a piece. Brush: single, drag, box, or circle; the lock keeps it on one floor.";
             case BuildingTool::PaintTexture: return ui.paint_side_code ? "Pick a wall type in Properties, then click walls. Brush: single, drag, box, or loop."
                                                                        : "Pick a material in Properties, then click faces. Brush: single, drag, box, or loop.";
             case BuildingTool::ItemSet: return "Pick an item set in Properties, then click a block. Delete clears the selected block's set.";
@@ -469,6 +471,12 @@ void draw_toolbar_window(EditorProject* project, EditorUi& ui, Camera3D& camera,
             if (!alpha24) ImGui::SameLine();
             if (tool_button(ICON_FA_HOUSE, ui.building_hide_roofs, ui, "Hide roofs (see inside)")) {
                 ui.building_hide_roofs = !ui.building_hide_roofs;
+            }
+            if (alpha24) {
+                ImGui::SameLine();
+                if (tool_button(ICON_FA_LAYER_GROUP, ui.building_show_below, ui, "See the floor below")) {
+                    ui.building_show_below = !ui.building_show_below;
+                }
             }
             if (!alpha24) ImGui::SameLine();
             if (!alpha24 && tool_button(ICON_FA_TABLE_CELLS, ui.show_buildblock_window, ui, "Buildblock editor", EditorAction::WindowBuildblock)) {
@@ -770,7 +778,7 @@ float draw_viewport_overlays(EditorProject* project, EditorUi& ui) {
     const ImVec2 extent = ImGui::GetWindowSize();
     float top_overlay_bottom = origin.y;
     if (project == nullptr) return top_overlay_bottom;
-    const char* hint = tr(tool_hint(ui));
+    const char* hint = tr(tool_hint(*project, ui));
     const ImVec2 size = ImGui::CalcTextSize(hint);
     const ImVec2 at{origin.x + (extent.x - size.x) * 0.5F, extent.y + origin.y - size.y - 12.0F};
     auto* draw = ImGui::GetWindowDrawList();

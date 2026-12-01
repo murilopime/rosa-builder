@@ -472,7 +472,7 @@ std::vector<std::string> build_grid_texture_names(const EditorProject& project) 
 std::vector<std::size_t> occupied_cell_indices(const SbbBuilding& building) {
     std::vector<std::size_t> indices;
     for (const auto& cell : building.cells) {
-        if (cell.occupied) {
+        if (sbb_cell_filled(building.version, cell)) {
             indices.push_back(cell.index);
         }
     }
@@ -1167,9 +1167,15 @@ std::uint32_t* building_wall(SbbBuilding& building, std::uint32_t x, std::uint32
 
 // Alpha 24 buildings have walls where blocks meet empty cells. After a block is placed
 // or erased, its sides get a window wall where exactly one of the two cells is filled,
-// and none where both or neither are. Placing keeps the solid walls and doors that are
-// already there (9 and up); erasing clears them.
-void update_alpha24_walls(SbbBuilding& building, std::uint32_t x, std::uint32_t y, std::uint32_t z) {
+// and none where both or neither are, except a solid one between a room and a block with
+// no inside. Placing keeps the doors that are already there (10 and up); erasing clears
+// them. `plain` makes the new outside walls solid, and without `join` so are the ones
+// to the rooms beside it.
+bool alpha24_solid_block(const SbbCell* cell) {
+    return cell != nullptr && cell->exterior_block() == 0x40000000U && cell->interior_block() == 0U;
+}
+
+void update_alpha24_walls(SbbBuilding& building, std::uint32_t x, std::uint32_t y, std::uint32_t z, bool plain = false, bool join = true) {
     if (!sbb_is_alpha24(building.version)) return;
     const auto filled = [&](std::int64_t cx, std::int64_t cz) {
         if (cx < 0 || cz < 0) return false;
@@ -1182,8 +1188,14 @@ void update_alpha24_walls(SbbBuilding& building, std::uint32_t x, std::uint32_t 
         const auto [dx, dz] = steps[static_cast<std::size_t>(side)];
         const bool there = filled(std::int64_t{x} + dx, std::int64_t{z} + dz);
         auto* wall = building_wall(building, x, y, z, side);
-        if (wall == nullptr || (here && *wall >= 9U)) continue;
-        if (here == there) *wall = 0U;
+        if (wall == nullptr || (here && *wall >= 10U)) continue;
+        if (here && there) {
+            const bool solid = alpha24_solid_block(building_cell_at(building, x, y, z));
+            const bool next_solid = alpha24_solid_block(building_cell_at(building,
+                static_cast<std::uint32_t>(std::int64_t{x} + dx), y, static_cast<std::uint32_t>(std::int64_t{z} + dz)));
+            *wall = solid != next_solid || (!solid && !join) ? 9U : 0U;
+        } else if (here == there) *wall = 0U;
+        else if (here && plain) *wall = 9U;
         else if (!here || *wall == 0U) *wall = 1U;
     }
 }
@@ -1215,6 +1227,8 @@ void apply_block_config(SbbCell& cell, const BlockToolConfig& config, SbbBuildin
         cell.exterior_block() = word(config.exterior_piece, config.exterior_piece_block, kSolidExteriorBlock);
         for (std::size_t slot = 0; slot < 8; ++slot) cell.shorts[slot] = material(config.exterior_textures[slot]);
         if (sbb_is_alpha24(building.version)) cell.alpha24[1] = config.alpha24_color;
+        // A solid block written over a room has no inside.
+        if (sbb_is_alpha24(building.version) && !config.interior) cell.interior_block() = 0U;
     }
     if (config.interior) {
         cell.interior_block() = word(config.interior_piece, config.interior_piece_block, kSolidInteriorBlock);
@@ -1269,14 +1283,18 @@ std::optional<std::size_t> fill_building_cell(EditorProject& project, EditorUi& 
         building.cells.push_back(cell);
         target = &building.cells.back();
     }
-    if (target->occupied && !ui.block_config.apply_to_clicked) {
+    if (sbb_cell_filled(building.version, *target) && !ui.block_config.apply_to_clicked) {
         status = "that cell is already filled";
         return std::nullopt;
     }
     const bool was_filled = target->exterior_block() != 0U;
+    const bool was_solid = alpha24_solid_block(target);
     apply_block_config(*target, ui.block_config, building, project);
     const auto target_index = static_cast<std::size_t>(target - building.cells.data());
-    if (!was_filled && target->exterior_block() != 0U) update_alpha24_walls(building, x, y, z); // May add cells.
+    const bool solid = alpha24_solid_block(target);
+    if ((!was_filled && target->exterior_block() != 0U) || was_solid != solid) { // May add cells.
+        update_alpha24_walls(building, x, y, z, !solid && ui.block_config.alpha24_plain_walls, ui.block_config.alpha24_join);
+    }
     mark_building_changed(project, ui);
     status = "placed block at [" + std::to_string(x) + "," + std::to_string(y) + "," + std::to_string(z) + "]";
     return target_index;
@@ -1393,7 +1411,7 @@ void erase_building_cells(EditorProject& project, EditorUi& ui, const std::vecto
                    z = std::int64_t{at[2]} + building.anchor_z;
         if (x < 0 || y < 0 || z < 0) continue;
         auto* cell = building_cell_at(building, static_cast<std::uint32_t>(x), static_cast<std::uint32_t>(y), static_cast<std::uint32_t>(z));
-        if (cell == nullptr || !cell->occupied) continue;
+        if (cell == nullptr || !sbb_cell_filled(building.version, *cell)) continue;
         delete_building_cell(building, static_cast<std::size_t>(cell - building.cells.data()));
         ++erased;
     }
@@ -1409,7 +1427,7 @@ std::vector<std::size_t> selected_building_cells(const EditorProject& project, c
     std::vector<std::size_t> cells;
     if (!occupied.empty()) cells.push_back(occupied[std::min(ui.selected_building_cell, occupied.size() - 1U)]);
     for (const auto index : ui.building_selection) {
-        if (index < building.cells.size() && building.cells[index].occupied && std::ranges::find(cells, index) == cells.end()) {
+        if (index < building.cells.size() && sbb_cell_filled(building.version, building.cells[index]) && std::ranges::find(cells, index) == cells.end()) {
             cells.push_back(index);
         }
     }
@@ -1481,7 +1499,10 @@ void set_alpha24_moved_walls(SbbBuilding& building, const Alpha24MovingWalls& wa
                 // otherwise there is a wall only against an empty cell.
                 const auto* other = next[0] >= 0 && next[2] >= 0 ? cell_at(next) : nullptr;
                 if (walls.there[i][s] >= 9U) value = walls.there[i][s];
-                else if (value < 9U) value = other != nullptr && other->exterior_block() != 0U ? 0U : std::max(value, 1U);
+                else if (value < 9U || (other != nullptr && alpha24_solid_block(other) && value < 10U)) {
+                    if (other == nullptr || other->exterior_block() == 0U) value = std::max(value, 1U);
+                    else value = alpha24_solid_block(other) != alpha24_solid_block(cell_at(at)) ? 9U : 0U;
+                }
             }
             if (auto* wall = building_wall(building, static_cast<std::uint32_t>(at[0]), static_cast<std::uint32_t>(at[1]),
                     static_cast<std::uint32_t>(at[2]), side)) {
@@ -1595,6 +1616,104 @@ void show_alpha24_floor(EditorProject& project, EditorUi& ui, int floor) {
     ui.building_view_floor_only = ui.building_hide_roofs = ui.building_level_locked = true;
     ui.building_view_floor = std::max(0, floor);
     project.building_floor_preview_dirty = true;
+}
+
+std::optional<std::uint32_t> alpha24_floor_below(const EditorProject& project, const EditorUi& ui) {
+    if (!ui.building_show_below || !alpha24_building_mode(project, ui) || ui.building_view_floor <= 0) return std::nullopt;
+    if (!ui.building_view_floor_only && !(ui.building_tool == BuildingTool::PlaceBlock && ui.building_level_locked)) return std::nullopt;
+    return static_cast<std::uint32_t>(ui.building_view_floor - 1);
+}
+
+std::vector<std::size_t> building_material_uses(const SbbBuilding& building) {
+    std::vector<std::size_t> uses(building.materials.size());
+    for (const auto& cell : building.cells) {
+        if (!sbb_cell_filled(building.version, cell)) continue;
+        for (const auto material : cell.shorts) if (material < uses.size()) ++uses[material];
+    }
+    return uses;
+}
+
+std::optional<std::size_t> use_building_material(EditorProject& project, EditorUi& ui, const std::string& name) {
+    auto& building = project.buildings[ui.selected_building].data;
+    const auto found = std::ranges::find_if(building.materials, [&](const std::string& m) { return lower_name(m) == lower_name(name); });
+    if (found != building.materials.end()) return static_cast<std::size_t>(found - building.materials.begin());
+    if (name.empty() || building.materials.size() >= (sbb_is_alpha24(building.version) ? 256U : 1024U)) return std::nullopt;
+    building.materials.push_back(name);
+    mark_building_changed(project, ui);
+    return building.materials.size() - 1U;
+}
+
+namespace {
+// Drops the materials `keep` is false for. `to` is where each one's faces go, before that.
+void renumber_building_materials(EditorProject& project, EditorUi& ui, const std::vector<std::size_t>& to, const std::vector<bool>& keep) {
+    auto& building = project.buildings[ui.selected_building].data;
+    std::vector<std::size_t> place(keep.size(), 0U);
+    std::vector<std::string> kept;
+    for (std::size_t i = 0; i < keep.size(); ++i) {
+        if (!keep[i]) continue;
+        place[i] = kept.size();
+        kept.push_back(building.materials[i]);
+    }
+    const auto renumbered = [&](std::size_t i) { return i < to.size() ? place[to[i]] : i; };
+    for (auto& cell : building.cells) for (auto& m : cell.shorts) if (m < to.size()) m = static_cast<std::uint16_t>(renumbered(m));
+    for (auto* slots : {&ui.block_config.exterior_textures, &ui.block_config.interior_textures}) for (auto& m : *slots) m = renumbered(m);
+    ui.paint_material_index = renumbered(ui.paint_material_index);
+    ui.selected_materials.clear();
+    building.materials = std::move(kept);
+    mark_building_changed(project, ui);
+}
+} // namespace
+
+void swap_building_material(EditorProject& project, EditorUi& ui, std::size_t index, const std::string& name) {
+    auto& building = project.buildings[ui.selected_building].data;
+    if (index >= building.materials.size() || name.empty() || lower_name(building.materials[index]) == lower_name(name)) return;
+    const auto other = std::ranges::find_if(building.materials, [&](const std::string& m) { return lower_name(m) == lower_name(name); });
+    if (other == building.materials.end()) { // Its faces keep their number.
+        building.materials[index] = name;
+        mark_building_changed(project, ui);
+        return;
+    }
+    std::vector<std::size_t> to(building.materials.size());
+    for (std::size_t i = 0; i < to.size(); ++i) to[i] = i;
+    to[index] = static_cast<std::size_t>(other - building.materials.begin());
+    std::vector<bool> keep(to.size(), true);
+    keep[index] = false;
+    renumber_building_materials(project, ui, to, keep);
+}
+
+void set_selected_material(EditorProject& project, EditorUi& ui, std::size_t first, std::size_t last, std::size_t material) {
+    auto& building = project.buildings[ui.selected_building].data;
+    if (material >= building.materials.size()) return;
+    for (const auto index : selected_building_cells(project, ui)) {
+        auto& cell = building.cells[index];
+        for (auto slot = first; slot <= last && slot < cell.shorts.size(); ++slot) {
+            if (slot < 8U ? cell.exterior_block() != 0U : cell.interior_block() != 0U) cell.shorts[slot] = static_cast<std::uint16_t>(material);
+        }
+    }
+    mark_building_changed(project, ui);
+}
+
+void set_alpha24_add_material(BlockToolConfig& config, int part, std::size_t material) {
+    if (part != 2) config.exterior_textures.fill(material);
+    if (part != 1) config.interior_textures.fill(material);
+}
+
+void remove_unused_materials(EditorProject& project, EditorUi& ui) {
+    auto& building = project.buildings[ui.selected_building].data;
+    const auto uses = building_material_uses(building);
+    std::vector<bool> keep(uses.size());
+    std::optional<std::size_t> first;
+    for (std::size_t i = 0; i < uses.size(); ++i) {
+        keep[i] = uses[i] > 0U;
+        if (keep[i] && !first) first = i;
+    }
+    if (!first && !keep.empty()) {
+        keep[0] = true;
+        first = 0U;
+    }
+    std::vector<std::size_t> to(uses.size());
+    for (std::size_t i = 0; i < to.size(); ++i) to[i] = keep[i] ? i : *first;
+    if (std::ranges::find(keep, false) != keep.end()) renumber_building_materials(project, ui, to, keep);
 }
 
 void step_alpha24_floor(EditorProject& project, EditorUi& ui, int step) {
@@ -6338,6 +6457,9 @@ int run_editor_app() {
                                 selected,
                                 static_cast<std::uint32_t>(std::max(0, ui.building_view_floor)));
                             draw_building_item_set_guides(*project, project->buildings[ui.selected_building].data, preview_floor);
+                            if (const auto below = alpha24_floor_below(*project, ui)) {
+                                draw_building_floor_below(*project, ui.selected_building, *below, ui.building_view_floor_only);
+                            }
                             if (ui.render_shadows) draw_building_view_shadow_volume(*project, ui.selected_building, preview_model);
                             if (ui.building_tool == BuildingTool::PaintTexture && ui.paint_side_code &&
                                 ui.building_hover_cell.has_value() && ui.building_hover_side.has_value()) {
@@ -6381,13 +6503,35 @@ int run_editor_app() {
                                     auto level = building_locked_level(*project, ui);
                                     if (!level && ui.place_brush == BrushMode::Circle && ui.drag_stamp_cell) level = ui.drag_stamp_cell->y;
                                     if (const auto target = building_brush_target(*project, ui, ro, rd, level)) {
-                                        draw_brush_cells(brush_stamp_cells(ui.place_brush, target->cell, ui.brush_radius), 4.0F, brush_color, false);
+                                        const auto stamp = brush_stamp_cells(ui.place_brush, target->cell, ui.brush_radius);
+                                        auto& shown = project->buildings[ui.selected_building].data;
+                                        const auto taken = [&](const GridCell& at) {
+                                            if (!sbb_is_alpha24(shown.version) || ui.block_config.apply_to_clicked) return false;
+                                            if (at[0] < 0 || at[1] < 0 || at[2] < 0) return true;
+                                            const auto* cell = building_cell_at(shown, static_cast<std::uint32_t>(at[0]),
+                                                static_cast<std::uint32_t>(at[1]), static_cast<std::uint32_t>(at[2]));
+                                            return cell != nullptr && sbb_cell_filled(shown.version, *cell);
+                                        };
+                                        const bool alpha24_block = sbb_is_alpha24(shown.version) && ui.block_config.exterior &&
+                                            !ui.block_config.exterior_piece && !(ui.block_config.interior && ui.block_config.interior_piece);
+                                        for (const auto& at : stamp) {
+                                            const bool blocked = taken(at);
+                                            draw_brush_cells({at}, 4.0F, blocked ? Color{235, 80, 70, 255} : brush_color, false);
+                                            if (!alpha24_block) continue;
+                                            // A room is its floor and faint walls; a solid block is filled in.
+                                            const auto tint = [&](unsigned char a) {
+                                                return blocked ? Color{235, 80, 70, a} : Color{120, 220, 140, a};
+                                            };
+                                            const Vector3 base{at[0] * 4.0F + 2.0F, at[1] * 4.0F + 0.1F, at[2] * 4.0F + 2.0F};
+                                            if (ui.block_config.interior) DrawCubeV(base, {3.9F, 0.15F, 3.9F}, tint(150));
+                                            DrawCubeV({base.x, base.y + 1.95F, base.z}, {3.9F, 3.7F, 3.9F}, tint(ui.block_config.interior ? 40 : 150));
+                                        }
                                         // The block as it will look: its mesh, turned, with the chosen textures.
                                         const auto& cfg = ui.block_config;
                                         const bool outside = cfg.exterior;
                                         const bool piece = outside ? cfg.exterior_piece : cfg.interior && cfg.interior_piece;
                                         const auto block = outside ? cfg.exterior_piece_block : cfg.interior_piece_block;
-                                        if ((cfg.exterior || cfg.interior) && (!piece || block < project->blocks.size())) {
+                                        if (!alpha24_block && (cfg.exterior || cfg.interior) && (!piece || block < project->blocks.size())) {
                                             const auto& materials = project->buildings[ui.selected_building].data.materials;
                                             const auto& slots = outside ? cfg.exterior_textures : cfg.interior_textures;
                                             std::array<std::string, 8> textures{};
@@ -6971,7 +7115,7 @@ int run_editor_app() {
             auto& building = project->buildings[ui.selected_building].data;
             for (std::size_t i = 0; i < building.cells.size(); ++i) {
                 const auto& cell = building.cells[i];
-                if (!cell.occupied || (ui.building_view_floor_only && static_cast<int>(cell.y) != ui.building_view_floor)) continue;
+                if (!sbb_cell_filled(building.version, cell) || (ui.building_view_floor_only && static_cast<int>(cell.y) != ui.building_view_floor)) continue;
                 const Vector3 centre{(static_cast<float>(cell.x) - static_cast<float>(building.anchor_x) + 0.5F) * 4.0F,
                     (static_cast<float>(cell.y) - static_cast<float>(building.anchor_y) + 0.5F) * 4.0F,
                     (static_cast<float>(cell.z) - static_cast<float>(building.anchor_z) + 0.5F) * 4.0F};
@@ -8227,6 +8371,25 @@ int run_editor_app() {
                     }
                 }
                 if (const char* language = std::getenv("PAFTA_LANGUAGE")) set_ui_language(std::string_view{language} == "pt" ? UiLanguage::Portuguese : UiLanguage::English);
+                if (screenshot_tab == "buildings_below") {
+                    ui.tab = EditorTab::Buildings;
+                    ui.building_show_below = true;
+                    show_alpha24_floor(*project, ui, 1);
+                }
+                if (screenshot_tab == "buildings_paint") {
+                    ui.tab = EditorTab::Buildings;
+                    pick_alpha24_building_tool(ui, alpha24_building_tools[5]);
+                }
+                if (screenshot_tab == "buildings_select") {
+                    ui.tab = EditorTab::Buildings;
+                    ui.building_tool = BuildingTool::Select;
+                }
+                if (screenshot_tab == "buildings_piece") {
+                    ui.tab = EditorTab::Buildings;
+                    ui.building_tool = BuildingTool::PlaceBlock;
+                    ui.alpha24_look_building = project->buildings[ui.selected_building].name;
+                    set_alpha24_add_kind(ui.block_config, Alpha24Add::Piece);
+                }
                 if (screenshot_tab == "buildings_floor") {
                     ui.tab = EditorTab::Buildings;
                     show_alpha24_floor(*project, ui, 1);

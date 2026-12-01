@@ -511,6 +511,8 @@ struct EditorProject {
     GpuBuildingRenderModel portal_preview_gpu_model;
     BuildingRenderBuffer building_floor_preview_render_buffer;
     GpuBuildingRenderModel building_floor_preview_gpu_model;
+    SbbBuilding building_below; // Only the floor in building_below_gpu_model.
+    GpuBuildingRenderModel building_below_gpu_model;
     std::optional<std::size_t> portal_preview_index;
     std::optional<std::size_t> building_floor_preview_building;
     std::optional<std::uint32_t> building_floor_preview_floor{};
@@ -852,6 +854,10 @@ struct BlockToolConfig {
     std::size_t buildblock_index{};
     // Alpha 24: the colour word the outside gets, taken from a block (take_alpha24_look).
     std::uint32_t alpha24_color{};
+    // Alpha 24: a new room's outside walls have no openings, and it opens onto the
+    // rooms beside it.
+    bool alpha24_plain_walls{false};
+    bool alpha24_join{true};
     // The material (from building.materials) for each texture slot 0..7 of each set.
     std::array<std::size_t, 8> exterior_textures{};
     std::array<std::size_t, 8> interior_textures{};
@@ -1261,6 +1267,8 @@ struct EditorUi {
     // Building editor: leave out the outer faces that point up, so you can see the rooms
     // from above.
     bool building_hide_roofs{false};
+    int alpha24_texture_part{}; // What Add's texture is for: 0 all of the block, 1 outside, 2 inside
+    bool building_show_below{false}; // Alpha 24: the floor under the one being edited
     int building_view_floor{0};
     std::array<float, 5> camera_fly_speeds{48.0F, 48.0F, 48.0F, 48.0F, 48.0F};
     bool controls_chosen{};
@@ -1570,6 +1578,9 @@ void service_render_rebuild(EditorProject& project);
 void invalidate_portal_render_models(EditorProject& project);
 void invalidate_city_block_preview_scene(EditorProject& project);
 GpuBuildingRenderModel upload_building_render_model(const BuildingRenderBuffer& buffer, const SbbBuilding& building, const EditorProject& project);
+// Draws one floor (its blocks when `mesh`) and, over everything, its plan at the height
+// of the floor above: solid walls, openings, doors, and blocks with no room.
+void draw_building_floor_below(EditorProject& project, std::size_t building_index, std::uint32_t floor, bool mesh);
 GpuBuildingRenderModel& building_tool_floor_preview_model(EditorProject& project, std::size_t building_index, std::optional<std::uint32_t> floor, bool roofs = true);
 RenderTexture2D load_game_render_texture(int width, int height);
 void unload_game_render_texture(RenderTexture2D target);
@@ -1598,6 +1609,7 @@ const Texture2D* texture_for_material(const EditorProject& project, std::string_
 // Finds a loaded project texture by material name (ignoring case); nullptr if there
 // is none. The mesh exporter uses it too.
 const Texture2D* find_project_texture(const EditorProject& project, std::string_view name);
+const Texture2D& game_slot0_texture(bool material);
 void draw_mesh_faces(const SblBlockMesh& mesh, float scale, Color fill);
 void draw_sbb_scene_for_app(
     const SbbBuilding& building,
@@ -1890,6 +1902,19 @@ inline constexpr std::array<Alpha24BuildingTool, 6> alpha24_building_tools{{
     {ICON_FA_DOOR_OPEN, "Walls", BuildingTool::PaintTexture, true},
     {ICON_FA_PAINTBRUSH, "Paint", BuildingTool::PaintTexture, false},
 }};
+// The floor to show under the one being edited, if there is one.
+std::optional<std::uint32_t> alpha24_floor_below(const EditorProject& project, const EditorUi& ui);
+// A building's materials by name: how many block faces use each, the index of one (added
+// when it is missing; nullopt when the list is full), swapping one for another everywhere,
+// and dropping the ones nothing uses.
+std::vector<std::size_t> building_material_uses(const SbbBuilding& building);
+std::optional<std::size_t> use_building_material(EditorProject& project, EditorUi& ui, const std::string& name);
+void swap_building_material(EditorProject& project, EditorUi& ui, std::size_t index, const std::string& name);
+void remove_unused_materials(EditorProject& project, EditorUi& ui);
+// Gives the selected blocks a material in slots first to last (0-7 outside, 8-15 inside).
+void set_selected_material(EditorProject& project, EditorUi& ui, std::size_t first, std::size_t last, std::size_t material);
+// The material of Add's new blocks: 0 all of the block, 1 outside, 2 inside.
+void set_alpha24_add_material(BlockToolConfig& config, int part, std::size_t material);
 // What Add places in Alpha 24. Custom is what only the advanced settings can make.
 enum class Alpha24Add { Room, Solid, Piece, Custom };
 Alpha24Add alpha24_add_kind(const BlockToolConfig& config);

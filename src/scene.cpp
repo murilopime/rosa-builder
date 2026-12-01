@@ -4189,7 +4189,8 @@ BuildingRenderBuffer build_native_building_render_buffer(
         }
         // Without roofs, every upward face counts as covered.
         static const auto roof_cover = native_city_block_solid_cell();
-        if (!roofs) up = &roof_cover;
+        // An Alpha 24 block with no room keeps its top, or it could not be seen from above.
+        if (!roofs && !(alpha24 && cell.interior_block() == 0U)) up = &roof_cover;
 
         // World_SetTileBlockAndResolveNeighborLinks @f830 gives a solid cell all six
         // faces and only removes those against a solid neighbour (and the bottom at world

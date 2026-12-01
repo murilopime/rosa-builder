@@ -829,6 +829,34 @@ const Texture2D& generated_game_landscape_color_texture() {
     return texture;
 }
 
+// The landscape colours being drawn when the city is Alpha 24's; 0 for the newer green.
+unsigned int g_desert_texture = 0;
+
+// Alpha 24's landscape is a desert: texture/desert01.png, beside the data folder, lies
+// once over all of it. Without the file, its average colour.
+unsigned int alpha24_landscape_texture(const std::filesystem::path& root) {
+    static std::unordered_map<std::string, unsigned int> loaded;
+    const auto [found, added] = loaded.try_emplace(root.string(), 0U);
+    if (!added) return found->second;
+    Image image{};
+    for (const auto& folder : {root.parent_path(), root}) {
+        std::error_code error;
+        const auto path = folder / "texture" / "desert01.png";
+        if (std::filesystem::exists(path, error)) image = LoadImage(path.string().c_str());
+        if (IsImageValid(image)) break;
+    }
+    if (!IsImageValid(image)) image = GenImageColor(4, 4, Color{175, 142, 103, 255});
+    ImageFlipVertical(&image);
+    auto texture = LoadTextureFromImage(image);
+    UnloadImage(image);
+    GenTextureMipmaps(&texture);
+    SetTextureWrap(texture, TEXTURE_WRAP_REPEAT);
+    SetTextureFilter(texture, TEXTURE_FILTER_TRILINEAR);
+    g_generated_texture_bytes += gpu_texture_bytes(texture);
+    found->second = texture.id;
+    return texture.id;
+}
+
 // The game's texture slot 0 ("concrete"), used by curbs, sidewalks, and old
 // district pieces with face texture 0. No file holds it:
 // Texture_GenerateProceduralNoise(0) @99730 fills 128x128 RGBA with hashed value
@@ -1614,6 +1642,8 @@ struct LitShader {
     int unlit_surface_loc{-1};
     int building_surface_loc{-1};
     int terrain_surface_loc{-1};
+    int desert_land_loc{-1};
+    int desert_color_loc{-1};
     int terrain_distance_loc{-1};
     int light_direction_loc{-1};
     int light_ambient_loc{-1};
@@ -1680,6 +1710,8 @@ uniform int unlitSurface;
 uniform int modelSurface;
 uniform int buildingSurface;
 uniform int terrainSurface;
+uniform int desertLand;
+uniform sampler2D desertColor;
 uniform float terrainDrawDistance;
 uniform vec3 lightDirection;
 // subrosa.exe WorldShading @0xa61f0 works these out from the sun's height every
@@ -1765,6 +1797,9 @@ void main() {
         vec3 landColor = colDiffuse.rgb;
         if (cubemapPass == 1 && fragPosition.x >= 0.0 && fragPosition.x < 3072.0 &&
             fragPosition.z >= 0.0 && fragPosition.z < 3072.0) landColor = vec3(84.0/255.0);
+        // Alpha 24: one picture over the whole landscape, from -4096 to 12288.
+        if (desertLand == 1) landColor = texture(desertColor,
+            vec2((fragPosition.x+4096.0)/16384.0, 1.0-(fragPosition.z+4096.0)/16384.0)).rgb;
         vec3 base = toLinear(textureSample.rgb)*toLinear(landColor);
         float ndl0 = dot(n, lightDirection);
         float scale = 0.25+max(ndl0, 0.0)*0.75;
@@ -1853,6 +1888,8 @@ void main() {
         cache.unlit_surface_loc = GetShaderLocation(cache.shader, "unlitSurface");
         cache.building_surface_loc = GetShaderLocation(cache.shader, "buildingSurface");
         cache.terrain_surface_loc = GetShaderLocation(cache.shader, "terrainSurface");
+        cache.desert_land_loc = GetShaderLocation(cache.shader, "desertLand");
+        cache.desert_color_loc = GetShaderLocation(cache.shader, "desertColor");
         cache.terrain_distance_loc = GetShaderLocation(cache.shader, "terrainDrawDistance");
         cache.light_direction_loc = GetShaderLocation(cache.shader, "lightDirection");
         cache.light_ambient_loc = GetShaderLocation(cache.shader, "lightAmbient");
@@ -2081,6 +2118,10 @@ void draw_gpu_mesh_batch(const std::vector<GpuMeshDraw>& draws, GpuSurface surfa
         glUniformMatrix4fv(shader.view_projection_loc, 1, GL_FALSE, view_projection.v);
         glUniform1i(shader.building_surface_loc, surface == GpuSurface::Building ? 1 : 0);
         glUniform1i(shader.terrain_surface_loc, surface == GpuSurface::Terrain ? 1 : 0);
+        glUniform1i(shader.desert_land_loc, surface == GpuSurface::Terrain && g_desert_texture != 0U ? 1 : 0);
+        glUniform1i(shader.desert_color_loc, 5);
+        glActiveTexture(GL_TEXTURE5);
+        glBindTexture(GL_TEXTURE_2D, g_desert_texture != 0U ? g_desert_texture : rlGetTextureIdDefault());
         glUniform1f(shader.terrain_distance_loc, g_render_settings.terrain_distance);
         glUniform1i(shader.model_surface_loc, surface == GpuSurface::Model ? 1 : 0);
         glUniform1i(shader.unlit_surface_loc, surface == GpuSurface::Unlit ? 1 : 0);
@@ -4454,6 +4495,55 @@ GpuBuildingRenderModel& building_tool_floor_preview_model(
     return project.building_floor_preview_gpu_model;
 }
 
+void draw_building_floor_below(EditorProject& project, std::size_t building_index, std::uint32_t floor, bool mesh) {
+    const auto& building = project.buildings[building_index].data;
+    if (mesh) {
+        SbbBuilding below;
+        below.version = building.version;
+        below.name = project.buildings[building_index].name;
+        below.materials = building.materials;
+        below.piece_names = building.piece_names;
+        below.size_x = building.size_x;
+        below.size_y = building.size_y;
+        below.size_z = building.size_z;
+        for (const auto& cell : building.cells) {
+            if (cell.y != floor) continue;
+            below.cells.push_back(cell);
+            below.cells.back().index = below.cells.size() - 1U;
+        }
+        if (!(below == project.building_below)) {
+            const auto buffer = select_building_lod(
+                build_native_building_render_buffer(below, block_meshes(project), buildblock_templates(project), floor, false), BuildingLod::Near);
+            project.building_below_gpu_model = upload_building_render_model(
+                prepare_gpu_mesh(buffer, false), prepare_room_shadow_volume(buffer), below, project);
+            project.building_below = std::move(below);
+        }
+        draw_gpu_building_model(project.building_below_gpu_model, {}, 0, false, GpuSurface::Building, true);
+    }
+    constexpr float unit = 4.0F;
+    const float y = static_cast<float>(floor + 1U) * unit + 0.1F;
+    rlDrawRenderBatchActive();
+    rlDisableDepthTest();
+    for (const auto& cell : building.cells) {
+        if (cell.y != floor) continue;
+        const float x = static_cast<float>(cell.x) * unit, z = static_cast<float>(cell.z) * unit;
+        if (cell.exterior_block() != 0U && cell.interior_block() != 0xffffU) {
+            const bool piece = cell.interior_block() != 0U || cell.exterior_block() != 0x40000000U;
+            DrawCubeV({x + unit * 0.5F, y, z + unit * 0.5F}, {unit * 0.9F, 0.02F, unit * 0.9F},
+                piece ? Color{200, 120, 255, 70} : Color{150, 150, 160, 70});
+        }
+        for (int side = 0; side < 2; ++side) {
+            const auto code = side == 0 ? cell.exterior_portal_face() : cell.interior_portal_face();
+            if (code == 0U) continue;
+            const Color color = code >= 10U && code != 11U ? Color{110, 230, 130, 255} : code >= 9U ? Color{255, 170, 60, 255} : Color{90, 180, 255, 255};
+            DrawCubeV(side == 0 ? Vector3{x + unit * 0.5F, y, z} : Vector3{x, y, z + unit * 0.5F},
+                side == 0 ? Vector3{unit, 0.02F, 0.3F} : Vector3{0.3F, 0.02F, unit}, color);
+        }
+    }
+    rlDrawRenderBatchActive();
+    rlEnableDepthTest();
+}
+
 void draw_city_piece_voxels(
     EditorProject& project,
     bool textured,
@@ -4799,6 +4889,7 @@ void draw_city_scene(
             if (!chunk.model.empty()) replaced.insert(key);
         }
         g_terrain_replaced = &replaced;
+        g_desert_texture = scene.terrain && scene.terrain->alpha24 ? alpha24_landscape_texture(project.root) : 0U;
         draw_uploaded_city_model(project.terrain_gpu_model, true);
         g_terrain_replaced = nullptr;
         // The detail chunks in one batch, with the terrain's depth bias (draw_uploaded_city_model).

@@ -2141,6 +2141,10 @@ std::vector<std::uint8_t> rebuild_sbl_block(const SblBlockMesh& block) {
     return bytes;
 }
 
+bool sbb_cell_filled(std::uint32_t version, const SbbCell& cell) {
+    return sbb_is_alpha24(version) ? cell.exterior_block() != 0U || cell.interior_block() != 0U : cell.occupied;
+}
+
 void refresh_sbb_cell_payloads(SbbCell& cell) {
     cell.payloads = read_cell_payloads(cell.words);
     cell.occupied = std::ranges::any_of(cell.words, [](std::uint32_t word) { return word != 0; });
