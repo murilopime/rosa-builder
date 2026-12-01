@@ -472,7 +472,9 @@ void draw_csx_editor(ArchiveWorkspace& workspace, bool& open, EditorProject* pro
             if (extension == ".sbb") {
                 entry.kind = CsxEntryKind::Sbb;
                 entry.type = 0x585a0002;
-                entry.payload = rebuild_sbb(parse_sbb(bytes));
+                const auto building = parse_sbb(bytes);
+                if (sbb_is_alpha24(building.version)) throw std::runtime_error("Alpha 24 buildings cannot go in an archive");
+                entry.payload = rebuild_sbb(building);
                 entry.payload[0] = 1; // CSX geometry marker, not a loose file's version.
             } else if (extension == ".sbl") {
                 entry.kind = CsxEntryKind::Sbl;

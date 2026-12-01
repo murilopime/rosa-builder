@@ -251,7 +251,7 @@ bool sbb_version_supported(std::uint32_t version) {
 }
 
 bool sbc_version_supported(std::uint32_t version) {
-    return version >= 7 && version <= 0x0c;
+    return version >= 6 && version <= 0x0c;
 }
 
 bool sbl_block_version_supported(std::uint32_t version) {
@@ -1056,17 +1056,22 @@ void write_file_bytes(const std::filesystem::path& path, const std::vector<std::
     write_files_transaction(std::span{&output, 1});
 }
 
+namespace {
+SbbBuilding parse_sbb_alpha24(const std::vector<std::uint8_t>& bytes);
+}
+
 SbbBuilding parse_sbb(const std::vector<std::uint8_t>& bytes) {
     const BinaryReader reader{bytes};
     if (reader.size() < 0x50) {
         throw std::runtime_error("SBB is too small");
     }
+    if (sbb_is_alpha24(reader.u32(0))) return parse_sbb_alpha24(bytes);
 
     SbbBuilding building;
     building.version = reader.u32(0);
     if (!sbb_version_supported(building.version)) {
         throw std::runtime_error(
-            "Unsupported SBB version " + std::to_string(building.version) + " (supported 12-14)");
+            "Unsupported SBB version " + std::to_string(building.version) + " (supported 6-10 and 12-14)");
     }
     building.name = reader.ascii(4, 0x40);
     building.size_x = reader.u32(0x44);
@@ -1174,6 +1179,14 @@ SbcMap parse_sbc(const std::vector<std::uint8_t>& bytes) {
         offset += 0x34;
     }
 
+    if (sbc_is_alpha24(map.version)) {
+        reader.records(offset, 1, alpha24_tile_bytes, "SBC ground tiles");
+        const auto begin = bytes.begin() + static_cast<std::ptrdiff_t>(offset);
+        map.alpha24_tiles.bytes = std::make_shared<const std::vector<std::uint8_t>>(
+            begin, begin + static_cast<std::ptrdiff_t>(alpha24_tile_bytes));
+        offset += alpha24_tile_bytes;
+    }
+
     const auto building_count = reader.u32(offset);
     offset += 4;
     reader.records(offset, building_count, 0x50, "SBC buildings");
@@ -1189,6 +1202,7 @@ SbcMap parse_sbc(const std::vector<std::uint8_t>& bytes) {
         });
         offset += 0x50;
     }
+    if (sbc_is_alpha24(map.version) && offset != reader.size()) throw std::runtime_error("SBC has data after its end");
 
     if (sbc_has_city_blocks(map.version)) {
         const auto city_block_count = reader.u32(offset);
@@ -1515,12 +1529,18 @@ static void write_sbb_cell(BinaryWriter& writer, const SbbBuilding& building, co
 }
 
 std::vector<std::uint8_t> patch_sbb_cell(const std::vector<std::uint8_t>& bytes, const SbbBuilding& building, const SbbCell& cell) {
+    if (sbb_is_alpha24(building.version)) {
+        auto changed = building;
+        changed.cells.at(cell.index) = cell;
+        return rebuild_sbb_alpha24(changed, bytes);
+    }
     BinaryWriter writer{bytes};
     write_sbb_cell(writer, building, cell);
     return std::move(writer).bytes();
 }
 
 std::vector<std::uint8_t> patch_sbb_cells(const std::vector<std::uint8_t>& bytes, const SbbBuilding& building) {
+    if (sbb_is_alpha24(building.version)) return rebuild_sbb_alpha24(building, bytes);
     BinaryWriter writer{bytes};
     for (const auto& cell : building.cells) {
         write_sbb_cell(writer, building, cell);
@@ -1529,6 +1549,7 @@ std::vector<std::uint8_t> patch_sbb_cells(const std::vector<std::uint8_t>& bytes
 }
 
 std::vector<std::uint8_t> rebuild_sbb(const SbbBuilding& building) {
+    if (sbb_is_alpha24(building.version)) return rebuild_sbb_alpha24(building, {});
     if (!sbb_dimensions_supported(building.size_x, building.size_y, building.size_z)) {
         throw std::runtime_error("SBB dimensions exceed the supported 64-cell grid");
     }
@@ -1630,6 +1651,7 @@ std::vector<std::uint8_t> patch_sbc_building(const std::vector<std::uint8_t>& by
 
     const auto street_count = reader.u32(offset);
     offset += 4 + static_cast<std::size_t>(street_count) * 0x34;
+    if (sbc_is_alpha24(version)) offset += alpha24_tile_bytes;
 
     offset += 4 + building.index * 0x50;
     if (offset + 0x50 > bytes.size()) {
@@ -1860,6 +1882,7 @@ std::vector<std::uint8_t> patch_sbc_portals(const std::vector<std::uint8_t>& byt
 }
 
 std::vector<std::uint8_t> rebuild_sbc_layout(const std::vector<std::uint8_t>& bytes, const SbcMap& map) {
+    if (sbc_is_alpha24(map.version)) return rebuild_sbc_alpha24(map, bytes);
     BinaryReader reader{bytes};
     auto offset = std::size_t{4};
 
@@ -1921,6 +1944,7 @@ std::vector<std::uint8_t> rebuild_sbc_layout(const std::vector<std::uint8_t>& by
 }
 
 std::vector<std::uint8_t> rebuild_sbc(const SbcMap& map) {
+    if (sbc_is_alpha24(map.version)) return rebuild_sbc_alpha24(map, {});
     for (const auto& portal : map.portals) {
         const auto has_legacy_cells = std::ranges::any_of(portal.legacy_blocks, [](auto word) { return word != 0; });
         if (has_legacy_cells) {
@@ -2307,6 +2331,276 @@ std::vector<std::uint8_t> build_csx(const CsxArchive& archive) {
     }
 
     return std::move(writer).bytes();
+}
+
+// -----------------------------------------------------------------------------
+// Alpha 24 (SBC 6, SBB 6-10)
+// -----------------------------------------------------------------------------
+
+namespace {
+constexpr std::uint32_t max_alpha24_names = 256;
+
+// The layouts are described in docs/file_formats/alpha24.md.
+std::size_t alpha24_cell_stride(std::uint32_t version) {
+    return version < 7 ? 60U : version < 10 ? 64U : 72U;
+}
+
+// Appends a fixed-size name. When the source holds the same name at `offset`, its
+// bytes are copied, because they can have leftovers after the NUL.
+void append_alpha24_name(std::vector<std::uint8_t>& bytes, const std::vector<std::uint8_t>& source,
+    std::optional<std::size_t> offset, std::size_t length, const std::string& name) {
+    if (offset && *offset <= source.size() && length <= source.size() - *offset &&
+        BinaryReader{source}.ascii(*offset, length) == name) {
+        const auto begin = source.begin() + static_cast<std::ptrdiff_t>(*offset);
+        bytes.insert(bytes.end(), begin, begin + static_cast<std::ptrdiff_t>(length));
+        return;
+    }
+    if (name.size() >= length) throw std::runtime_error("Name is too long for Alpha 24: " + name);
+    append_ascii(bytes, length, name);
+}
+
+SbbBuilding parse_sbb_alpha24(const std::vector<std::uint8_t>& bytes) {
+    const BinaryReader reader{bytes};
+    SbbBuilding building;
+    building.version = reader.u32(0);
+    building.name = reader.ascii(4, 0x40);
+    building.size_x = reader.u32(0x44);
+    building.size_y = reader.u32(0x48);
+    building.size_z = reader.u32(0x4c);
+    if (building.size_x > 63 || building.size_y > 63 || building.size_z > 63) {
+        throw std::runtime_error("SBB dimensions exceed the Alpha 24 limit of 63");
+    }
+    // Alpha 24 has no anchor: a placement is the corner of the grid.
+    building.extent_x = std::max(1U, building.size_x);
+    building.extent_y = std::max(1U, building.size_z);
+    building.extent_z = std::max(1U, building.size_y);
+    auto offset = std::size_t{0x50};
+    const auto names = [&] {
+        const auto count = reader.u32(offset);
+        if (count > max_alpha24_names) throw std::runtime_error("SBB name table exceeds 256 entries");
+        reader.records(offset + 4, count, 0x40, "SBB name table");
+        auto result = read_fixed_ascii_chunks(reader, offset + 4, 0x40, count);
+        offset += 4 + static_cast<std::size_t>(count) * 0x40;
+        return result;
+    };
+    building.materials = names();
+    building.piece_names = names();
+
+    const auto version = building.version;
+    reader.records(offset, sbb_cell_count(building), alpha24_cell_stride(version), "SBB cell volume");
+    building.cells.reserve(sbb_cell_count(building));
+    const auto next = [&] {
+        const auto value = reader.u32(offset);
+        offset += 4;
+        return value;
+    };
+    for (std::uint32_t y = 0; y < building.size_z; ++y) {
+        for (std::uint32_t z = 0; z <= building.size_y; ++z) {
+            for (std::uint32_t x = 0; x <= building.size_x; ++x) {
+                SbbCell cell{};
+                cell.index = building.cells.size();
+                cell.x = x;
+                cell.y = y;
+                cell.z = z;
+                for (std::size_t word = 0; word < cell.words.size(); ++word) {
+                    if (word == SbbCell::cell_type_word && version < 7) continue;
+                    cell.words[word] = next();
+                }
+                for (std::size_t slot = 0; slot < cell.shorts.size(); ++slot) {
+                    const auto value = reader.u16(offset);
+                    cell.shorts[slot] = static_cast<std::uint16_t>(value & 0xffU);
+                    cell.alpha24_texture_flags[slot] = static_cast<std::uint8_t>(value >> 8U);
+                    offset += 2;
+                }
+                const std::size_t fields = version < 10 ? 2U : 4U;
+                for (std::size_t field = 0; field < fields; ++field) cell.alpha24[field] = next();
+                refresh_sbb_cell_payloads(cell);
+                building.cells.push_back(std::move(cell));
+            }
+        }
+    }
+    if (version > 8) {
+        reader.records(offset, 16, 24, "SBB areas");
+        for (auto& area : building.alpha24_areas) {
+            for (auto& value : area) value = static_cast<std::int32_t>(next());
+        }
+    }
+    if (offset != reader.size()) throw std::runtime_error("SBB has data after its end");
+    return building;
+}
+} // namespace
+
+bool alpha24_file_name_valid(const std::string& name) {
+    // The game rejects folders in names and builds the path in a 64-byte buffer.
+    return !name.empty() && name.size() <= 44 && name.find_first_of("/\\:") == std::string::npos &&
+        name.find("..") == std::string::npos;
+}
+
+std::vector<std::uint8_t> rebuild_sbb_alpha24(const SbbBuilding& building, const std::vector<std::uint8_t>& source) {
+    const auto fail = [&](const std::string& why) {
+        throw std::runtime_error("Alpha 24 cannot load building '" + building.name + "': " + why);
+    };
+    if (!sbb_is_alpha24(building.version)) fail("it uses SBB version " + std::to_string(building.version));
+    if (building.materials.size() > max_alpha24_names || building.piece_names.size() > max_alpha24_names) {
+        fail("it has more than 256 materials or blocks");
+    }
+    // Wall types are the four built-in ones, so names of newer buildblocks mean nothing.
+    if (building.block_names.size() > 1) fail("it has buildblocks");
+    auto version = building.version;
+    auto size_x = building.size_x;
+    auto size_y = building.size_y;
+    auto size_z = building.size_z;
+    for (const auto& cell : building.cells) {
+        if (cell.item_set_index != 0) fail("it has item sets");
+        // Walls are 0 to 12 and there are four built-in kinds of openings.
+        if (cell.cell_type() > 3 || cell.exterior_portal_face() > 12 || cell.interior_portal_face() > 12) {
+            fail("it has a wall type that does not exist there");
+        }
+        for (const auto word : {cell.exterior_block(), cell.interior_block()}) {
+            if ((word & 0xe0000000U) == 0x80000000U && (word & 0x3ffU) >= building.piece_names.size()) {
+                fail("a cell uses a block that is not in its list");
+            }
+        }
+        for (const auto material : cell.shorts) {
+            if (material != 0xffffU && material > 0xffU) fail("a cell uses a material above 255");
+        }
+        if ((cell.cell_type() != 0 && version < 7) || (version < 10 && (cell.alpha24[2] != 0 || cell.alpha24[3] != 0))) version = 10;
+        if (cell.exterior_block() == 0 && cell.interior_block() == 0) continue;
+        if (cell.x > 63 || cell.z > 63 || cell.y > 62) fail("it is larger than 63 cells");
+        size_x = std::max(size_x, cell.x);
+        size_y = std::max(size_y, cell.z);
+        size_z = std::max(size_z, cell.y + 1U);
+    }
+    if (size_x > 63 || size_y > 63 || size_z > 63) fail("it is larger than 63 cells");
+
+    // Where each name of the source file is, when there is one to keep bytes from.
+    const bool has_source = source.size() >= 0x54 && sbb_is_alpha24(BinaryReader{source}.u32(0));
+    std::size_t table = 0x50;
+    std::vector<std::uint8_t> bytes;
+    append_u32(bytes, version);
+    append_alpha24_name(bytes, source, has_source ? std::optional<std::size_t>{4} : std::nullopt, 0x40, building.name);
+    append_u32(bytes, size_x);
+    append_u32(bytes, size_y);
+    append_u32(bytes, size_z);
+    for (const auto* names : {&building.materials, &building.piece_names}) {
+        const auto old_count = has_source && table + 4 <= source.size() ? BinaryReader{source}.u32(table) : 0U;
+        append_u32(bytes, static_cast<std::uint32_t>(names->size()));
+        for (std::size_t i = 0; i < names->size(); ++i) {
+            append_alpha24_name(bytes, source,
+                i < old_count ? std::optional<std::size_t>{table + 4 + i * 0x40} : std::nullopt, 0x40, (*names)[i]);
+        }
+        table += 4 + static_cast<std::size_t>(old_count) * 0x40;
+    }
+
+    const auto stride_x = static_cast<std::size_t>(size_x) + 1U;
+    const auto stride_z = static_cast<std::size_t>(size_y) + 1U;
+    std::vector<const SbbCell*> grid(stride_x * stride_z * size_z, nullptr);
+    for (const auto& cell : building.cells) {
+        if (cell.x > size_x || cell.z > size_y || cell.y >= size_z) continue;
+        auto& slot = grid[(cell.y * stride_z + cell.z) * stride_x + cell.x];
+        if (slot == nullptr) slot = &cell;
+    }
+    const SbbCell blank{};
+    for (const auto* found : grid) {
+        const auto& cell = found ? *found : blank;
+        for (std::size_t word = 0; word < cell.words.size(); ++word) {
+            if (word == SbbCell::cell_type_word && version < 7) continue;
+            append_u32(bytes, cell.words[word]);
+        }
+        for (std::size_t slot = 0; slot < cell.shorts.size(); ++slot) {
+            // 0xffff is the editor's "no material". Alpha 24 has none, so it gets number 0.
+            const auto material = cell.shorts[slot] == 0xffffU ? 0U : static_cast<unsigned>(cell.shorts[slot]);
+            append_u16(bytes, static_cast<std::uint16_t>(material | (static_cast<unsigned>(cell.alpha24_texture_flags[slot]) << 8U)));
+        }
+        append_u32(bytes, cell.alpha24[0]);
+        // The game ignores the color before version 8, so an upgrade must not turn it on.
+        append_u32(bytes, building.version < 8 && version >= 8 ? 0U : cell.alpha24[1]);
+        if (version > 9) {
+            append_u32(bytes, cell.alpha24[2]);
+            append_u32(bytes, cell.alpha24[3]);
+        }
+    }
+    if (version > 8) {
+        for (const auto& area : building.alpha24_areas) {
+            for (const auto value : area) append_i32(bytes, value);
+        }
+    }
+    return bytes;
+}
+
+std::vector<std::uint8_t> rebuild_sbc_alpha24(const SbcMap& map, const std::vector<std::uint8_t>& source) {
+    if (!sbc_is_alpha24(map.version)) throw std::runtime_error("The map is not an Alpha 24 city");
+    if (!map.alpha24_tiles.bytes || map.alpha24_tiles.bytes->size() != alpha24_tile_bytes) {
+        throw std::runtime_error("The Alpha 24 city has no ground tiles");
+    }
+    if (!map.header_records.empty() || !map.city_blocks.empty() || !map.portals.empty() || !map.portal_connections.empty()) {
+        throw std::runtime_error("The map has placed pieces, which Alpha 24 cities do not support. Undo them before saving");
+    }
+    if (map.intersections.size() > 1024) throw std::runtime_error("Alpha 24 supports at most 1024 intersections");
+    if (map.streets.size() > 512) throw std::runtime_error("Alpha 24 supports at most 512 streets");
+    if (map.buildings.size() > 1024) throw std::runtime_error("Alpha 24 supports at most 1024 placed buildings");
+
+    std::size_t old_streets = 0;
+    std::size_t old_buildings = 0;
+    std::uint32_t old_street_count = 0;
+    std::uint32_t old_building_count = 0;
+    if (!source.empty() && sbc_is_alpha24(BinaryReader{source}.u32(0))) {
+        const BinaryReader reader{source};
+        old_streets = 12 + static_cast<std::size_t>(reader.u32(4)) * 12;
+        old_street_count = reader.u32(old_streets - 4);
+        old_buildings = old_streets + static_cast<std::size_t>(old_street_count) * 0x34 + alpha24_tile_bytes + 4;
+        old_building_count = reader.u32(old_buildings - 4);
+    }
+
+    std::vector<std::uint8_t> bytes;
+    bytes.reserve(alpha24_tile_bytes + 0x10000);
+    append_u32(bytes, 6);
+    append_u32(bytes, static_cast<std::uint32_t>(map.intersections.size()));
+    for (const auto& intersection : map.intersections) {
+        append_i32(bytes, intersection.x);
+        append_i32(bytes, intersection.y);
+        append_i32(bytes, intersection.z);
+    }
+    append_u32(bytes, static_cast<std::uint32_t>(map.streets.size()));
+    for (std::size_t i = 0; i < map.streets.size(); ++i) {
+        const auto& street = map.streets[i];
+        const auto valid = [&](std::int32_t end) { return end >= 0 && static_cast<std::size_t>(end) < map.intersections.size(); };
+        if (!valid(street.from_intersection) || !valid(street.to_intersection)) {
+            throw std::runtime_error("Street " + std::to_string(i) + " has a missing intersection");
+        }
+        const auto& from = map.intersections[static_cast<std::size_t>(street.from_intersection)];
+        const auto& to = map.intersections[static_cast<std::size_t>(street.to_intersection)];
+        const auto dx = std::int64_t{to.x} - from.x;
+        const auto dz = std::int64_t{to.z} - from.z;
+        // The game builds a street from its first end toward +x or +z.
+        if ((dx != 0) == (dz != 0) || dx + dz < 0) {
+            throw std::runtime_error("Street " + std::to_string(i) + " (" + street.name +
+                ") must be straight along X or Z and run toward the larger coordinate in Alpha 24");
+        }
+        append_i32(bytes, street.from_intersection);
+        append_i32(bytes, street.to_intersection);
+        append_i32(bytes, dx != 0 ? 0 : 1); // the axis the street runs along
+        append_i32(bytes, street.left_width);
+        append_i32(bytes, street.right_width);
+        append_alpha24_name(bytes, source,
+            i < old_street_count ? std::optional<std::size_t>{old_streets + i * 0x34 + 20} : std::nullopt, 0x20, street.name);
+    }
+    bytes.insert(bytes.end(), map.alpha24_tiles.bytes->begin(), map.alpha24_tiles.bytes->end());
+    append_u32(bytes, static_cast<std::uint32_t>(map.buildings.size()));
+    for (std::size_t i = 0; i < map.buildings.size(); ++i) {
+        const auto& building = map.buildings[i];
+        if (!alpha24_file_name_valid(building.name)) {
+            throw std::runtime_error("Alpha 24 cannot load a building with the name: " + building.name);
+        }
+        append_alpha24_name(bytes, source,
+            i < old_building_count ? std::optional<std::size_t>{old_buildings + i * 0x50} : std::nullopt, 0x40, building.name);
+        append_i32(bytes, building.x);
+        append_i32(bytes, building.y);
+        append_i32(bytes, building.z);
+        // The game turns a building only for positive values.
+        append_i32(bytes, ((building.rotation % 4) + 4) % 4);
+    }
+    return bytes;
 }
 
 } // namespace pafta

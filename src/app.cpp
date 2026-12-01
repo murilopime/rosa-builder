@@ -2417,7 +2417,7 @@ void nudge_city_block_slot(EditorProject& project, EditorUi& ui, int delta) {
 }
 
 void recalculate_building_size(SbbBuilding& building) {
-    building.version = 14;
+    if (!sbb_is_alpha24(building.version)) building.version = 14;
     // The game's grid rule, true for every building it ships: X and Z hold the highest
     // cell index (the grid runs from 0 to size, both included) and Y holds the number
     // of floors. So burger's 12x12x2 grid has 13*13*2 = 338 cells. Measure every grid
@@ -2437,6 +2437,7 @@ void recalculate_building_size(SbbBuilding& building) {
     building.extent_x = std::max(1U, building.size_x - std::min(building.size_x, building.anchor_x));
     building.extent_y = std::max(1U, building.size_z - std::min(building.size_z, building.anchor_y));
     building.extent_z = std::max(1U, building.size_y - std::min(building.size_y, building.anchor_z));
+    if (sbb_is_alpha24(building.version)) return; // It has no LODs.
     // Changed geometry makes the saved LODs out of date.
     building.lod_tail.clear();
     building.lod_marker = 1;
@@ -6088,7 +6089,7 @@ int run_editor_app() {
                 const Vec3 ray_origin{pick_ray.position.x, pick_ray.position.y, pick_ray.position.z};
                 const Vec3 ray_dir{pick_ray.direction.x, pick_ray.direction.y, pick_ray.direction.z};
 
-                if (ui.city_tool == CityTool::Piece && project->city->data.version < 11 && !ui.confirm_piece_upgrade &&
+                if (ui.city_tool == CityTool::Piece && project->city->data.version < 11 && !sbc_is_alpha24(project->city->data.version) && !ui.confirm_piece_upgrade &&
                     !project->city_promotion_failed) {
                     // Converting old district cells changes what the game draws,
                     // so that upgrade waits for the user (draw_city_upgrade_dialogs).
@@ -6677,7 +6678,7 @@ int run_editor_app() {
                     camera = default_camera();
                 }
                 if (ImGui::MenuItem(ICON_FA_BUILDING " New building")) {
-                    SbbBuilding building{}; building.version = 14; building.size_z = 1;
+                    SbbBuilding building{}; building.version = project->city && sbc_is_alpha24(project->city->data.version) ? 10U : 14U; building.size_z = 1;
                     building.name = unique_name("building", "building", ".sbb", project->buildings);
                     building.materials = {"default"};
                     project->building_bytes.push_back(rebuild_sbb(building));
@@ -7169,7 +7170,7 @@ int run_editor_app() {
             ImGui::End();
         }
 
-        if (project && project->city && ui.city_dirty && project->city->data.version < 12 && !project->city_promotion_failed &&
+        if (project && project->city && ui.city_dirty && project->city->data.version < 12 && !sbc_is_alpha24(project->city->data.version) && !project->city_promotion_failed &&
             !has_legacy_district_cells(project->city->data)) {
             // An upgrade right after an undo (the map equals the committed state) is not
             // a new edit; otherwise it joins the undo step of the edit in progress.

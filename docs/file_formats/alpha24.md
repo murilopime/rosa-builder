@@ -1,0 +1,44 @@
+# Sub Rosa Alpha 24 formats
+
+Alpha 24 (0.24) loads loose files from its `data` folder: `city.sbc`, `building/*.sbb`, `block/*.sbl`, and `texture/*.png`. It has no CSX archives, buildblock files, portals, or item sets. Block SBL files use the same layout as newer versions ([sbl.md](sbl.md)).
+
+The layouts come from [OpenSubRosa24's format notes](https://github.com/TheGreatVulpzin/OpenSubRosa24/blob/main/docs/formatos.md) and were checked against the files of the game. OpenSubRosa24 is GPLv3 and Pafta is GPL-2.0-only, so none of its code can be copied here.
+
+## SBC version 6
+
+```text
+u32 version (6)
+u32 count, intersections: i32 x, y, z                             (at most 1024)
+u32 count, streets: i32 from, to, axis, width, width, ascii[32]    (at most 512)
+u8[1024 * 1024] ground tiles, rows along x; cells 1 to 510 are used
+u32 count, buildings: ascii[64] name, i32 x, y, z, turns           (at most 1024)
+```
+
+The axis is 0 for a street along X and 1 along Z. Streets run from the smaller coordinate to the larger one. In a tile, the low four bits pick the material and the high four bits pick the kind (curb, slab, block, or fence). The game ignores the stored Y of intersections (it uses 5) and buildings (it uses 6). There must be no data after the last building.
+
+## SBB versions 6 to 10
+
+```text
+u32 version, ascii[64] name, u32 size_x, size_z, floors            (at most 63 each)
+u32 count, materials: ascii[64]                                    (at most 256)
+u32 count, blocks: ascii[64]                                       (at most 256)
+cells, X fastest, then Z (0 to size, both included), then floors
+version 9+: 16 areas of i32[6]
+```
+
+| Cell field | Type | Versions |
+|---|---|---|
+| exterior and interior block words | `u32[2]` | all |
+| opening kind (0 to 3: test, test2, glassonly, parking) | `u32` | 7+ |
+| two wall codes (0 to 12) and a floor and ceiling flag word | `u32[3]` | all |
+| material of each side; the high byte is kept as it is | `u16[16]` | all |
+| spare, color (ignored before version 8) | `u32[2]` | all |
+| guard direction, prize | `u32[2]` | 10 |
+
+A cell takes 60 bytes in version 6, 64 in 7 to 9, and 72 in 10. There is no anchor: a placement's X and Z are the corner of the grid.
+
+## Saving
+
+Saving needs no conversion and never writes `city2.sbc` or `test.csx`. Files that would not change are not written. Names keep their leftover bytes after the NUL, so an unchanged file stays byte for byte the same. Replaced files are first copied to `pafta_backups/<milliseconds since 1970>/`. A building keeps its version unless an edit needs a version 10 field. Buildings removed or renamed in the editor keep their old file on disk.
+
+The wall tools of the editor still use the newer game's wall codes. They are not the Alpha 24 ones, so do not change walls of Alpha 24 buildings yet. The city view also does not draw ground tiles or Alpha 24 road heights yet.

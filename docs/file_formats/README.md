@@ -15,6 +15,8 @@ These pages describe the binary layouts that `src/formats.cpp` reads and writes.
 
 Game function names and addresses come from earlier research. The game's executables and decompiled code are not in this checkout. The [building-canvas note](../slop/RE_editor_building_canvas.md) gives the hash of the `editor.exe` it used; these pages do not name every binary. You can check Pafta's own code against its source and test files. Checking a rule against the game needs the same binary and the research behind it.
 
+Sub Rosa Alpha 24 uses SBC 6 and SBB 6 to 10. Pafta opens and saves them in place; see [alpha24.md](alpha24.md).
+
 ## How sure we are
 
 - Confirmed by parser and writer: the editor reads and writes this field.

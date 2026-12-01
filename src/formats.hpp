@@ -7,6 +7,7 @@
 #include <cstdint>
 #include <filesystem>
 #include <initializer_list>
+#include <memory>
 #include <optional>
 #include <span>
 #include <string>
@@ -92,6 +93,10 @@ struct SbbCell {
     bool occupied{};
     SbbCellPayloads payloads;
     std::array<std::uint16_t, 16> shorts{};
+    // Alpha 24 only (SBB 6-10): words the later formats dropped, and the high byte of
+    // each texture value. `shorts` then holds only the low byte, the material number.
+    std::array<std::uint32_t, 4> alpha24{}; // spare, color, guard direction, prize
+    std::array<std::uint8_t, 16> alpha24_texture_flags{};
 
     [[nodiscard]] std::uint32_t exterior_block() const { return words[exterior_block_word]; }
     [[nodiscard]] std::uint32_t interior_block() const { return words[interior_block_word]; }
@@ -141,6 +146,8 @@ struct SbbBuilding {
     std::uint32_t lod_marker{};
     std::uint32_t lod_group_count{};
     std::vector<std::uint8_t> lod_tail;
+    // Alpha 24 only, from SBB 9 on: 16 areas of x, y, z and three sizes.
+    std::array<std::array<std::int32_t, 6>, 16> alpha24_areas{};
 
     bool operator==(const SbbBuilding&) const = default;
 };
@@ -231,6 +238,22 @@ struct SbcPortalConnection {
     bool operator==(const SbcPortalConnection&) const = default;
 };
 
+// The 1024 x 1024 ground tiles of an Alpha 24 city (one byte each, rows along x).
+// Shared, because map snapshots for undo are copied often. Never change the bytes in
+// place: make a new vector.
+struct SbcAlpha24Tiles {
+    std::shared_ptr<const std::vector<std::uint8_t>> bytes;
+
+    bool operator==(const SbcAlpha24Tiles& other) const {
+        return bytes == other.bytes || (bytes && other.bytes && *bytes == *other.bytes);
+    }
+};
+inline constexpr std::size_t alpha24_tile_bytes = std::size_t{1024} * 1024;
+
+// Sub Rosa Alpha 24 uses SBC 6 and SBB 6-10.
+constexpr bool sbc_is_alpha24(std::uint32_t version) { return version == 6; }
+constexpr bool sbb_is_alpha24(std::uint32_t version) { return version >= 6 && version <= 10; }
+
 struct SbcMap {
     std::uint32_t version{};
     std::vector<std::array<std::uint8_t, 64>> header_records;
@@ -240,6 +263,7 @@ struct SbcMap {
     std::vector<SbcCityBlock> city_blocks;
     std::vector<SbcPortal> portals;
     std::vector<SbcPortalConnection> portal_connections;
+    SbcAlpha24Tiles alpha24_tiles;
 
     bool operator==(const SbcMap&) const = default;
 };
@@ -450,6 +474,15 @@ std::vector<std::uint8_t> patch_sbc_city_blocks(const std::vector<std::uint8_t>&
 std::vector<std::uint8_t> patch_sbc_portals(const std::vector<std::uint8_t>& bytes, const SbcMap& map);
 std::vector<std::uint8_t> rebuild_sbc_layout(const std::vector<std::uint8_t>& bytes, const SbcMap& map);
 std::vector<std::uint8_t> rebuild_sbc(const SbcMap& map);
+// Whether Alpha 24 can load a building or block file with this name.
+bool alpha24_file_name_valid(const std::string& name);
+// The Alpha 24 writers. They throw when the game could not load the result. `source` is
+// the file the data was read from, or empty. The game saves whole name buffers, leftover
+// bytes after the NUL included; names that did not change keep those bytes, so data that
+// did not change gives the same file back. A building keeps its version unless an edit
+// needs fields only version 10 has.
+std::vector<std::uint8_t> rebuild_sbc_alpha24(const SbcMap& map, const std::vector<std::uint8_t>& source);
+std::vector<std::uint8_t> rebuild_sbb_alpha24(const SbbBuilding& building, const std::vector<std::uint8_t>& source);
 std::vector<std::uint8_t> patch_sbl_word(const std::vector<std::uint8_t>& bytes, std::size_t word_index, std::uint32_t value);
 std::vector<std::uint8_t> patch_sbl_block_header(const std::vector<std::uint8_t>& bytes, const SblBlockMesh& block);
 std::vector<std::uint8_t> patch_sbl_block_patches(const std::vector<std::uint8_t>& bytes, const SblBlockMesh& block);

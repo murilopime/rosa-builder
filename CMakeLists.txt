@@ -383,6 +383,13 @@ if(PAFTA_BUILD_TESTS AND NOT EMSCRIPTEN)
   endif()
   add_test(NAME project_file_jobs_tests COMMAND project_file_jobs_tests)
 
+  add_executable(alpha24_tests tests/alpha24_tests.cpp)
+  target_link_libraries(alpha24_tests PRIVATE pafta_app)
+  if(PAFTA_ENABLE_COVERAGE)
+    pafta_enable_coverage(alpha24_tests)
+  endif()
+  add_test(NAME alpha24_tests COMMAND alpha24_tests)
+
   add_executable(mesh_export_tests tests/mesh_export_tests.cpp src/mesh_export.cpp src/tinygltf_impl.cpp)
   target_include_directories(mesh_export_tests SYSTEM PRIVATE "${tinygltf_SOURCE_DIR}")
   target_link_libraries(mesh_export_tests PRIVATE pafta_core imgui_rlimgui raylib)

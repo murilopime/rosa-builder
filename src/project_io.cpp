@@ -173,6 +173,7 @@ void service_project_file_jobs(EditorProject& project, EditorUi& ui, std::string
             project.city_bytes = std::move(saved.city_bytes);
             project.city_promotion_failed = false;
             project.buildings = std::move(saved.buildings);
+            project.building_bytes = std::move(saved.building_bytes);
             project.blocks = std::move(saved.blocks);
             project.block_bytes = std::move(saved.block_bytes);
             project.buildblocks = std::move(saved.buildblocks);
@@ -221,6 +222,7 @@ bool project_is_auto_generated(const EditorProject& project) {
 }
 
 std::vector<std::filesystem::path> project_archive_paths(const EditorProject& project) {
+    if (project.city && sbc_is_alpha24(project.city->data.version)) return {}; // Alpha 24 has no archives.
     const auto game_archive = project.root / kGameArchiveName;
     if (std::filesystem::exists(game_archive)) return {game_archive};
     return files_with_extension(project.root, ".csx");
@@ -977,7 +979,11 @@ std::optional<EditorProject> load_project_folder(const std::filesystem::path& fo
     PAFTA_PROFILE_FUNCTION();
     const auto input = std::filesystem::weakly_canonical(folder);
     const bool map_file = std::filesystem::is_regular_file(input) && lower_extension(input) == ".sbc";
-    const auto root = map_file ? input.parent_path() : input;
+    auto root = map_file ? input.parent_path() : input;
+    // Alpha 24 keeps its only city in data/, so its game folder opens too.
+    if (!map_file && std::filesystem::is_regular_file(root / "data" / "city.sbc") && files_with_extension(root, ".sbc").empty()) {
+        root /= "data";
+    }
     if (!std::filesystem::is_directory(root)) {
         error = "not a folder: " + root.string();
         return std::nullopt;
@@ -994,7 +1000,8 @@ std::optional<EditorProject> load_project_folder(const std::filesystem::path& fo
     auto city_path = map_file ? input : root / "city2.sbc";
     if (!std::filesystem::exists(city_path)) {
         const auto maps = files_with_extension(root, ".sbc");
-        if (maps.size() == 1) city_path = maps.front();
+        if (std::filesystem::exists(root / "city.sbc")) city_path = root / "city.sbc"; // Alpha 24
+        else if (maps.size() == 1) city_path = maps.front();
         else if (maps.size() > 1) record_source_load_error(project, "Multiple city files: open the intended SBC file explicitly.");
     }
     if (std::filesystem::exists(city_path)) {
@@ -1210,6 +1217,7 @@ bool has_legacy_district_cells(const SbcMap& map) {
 // numbers. The whole conversion is prepared before the project is changed.
 void promote_city(EditorProject& project) {
     if (!project.city || project.city->data.version >= 12) return;
+    if (sbc_is_alpha24(project.city->data.version)) throw std::runtime_error("Alpha 24 cities cannot be converted to a newer format");
     auto converted = project.city->data;
     std::vector<LoadedAsset<SblBlockMesh>> generated;
     const auto catalog = build_native_builtin_catalog();
@@ -1334,6 +1342,9 @@ void project_archive_step(const EditorProject& project, CsxArchive& archive, std
     }
     step -= project.archive_entries.size();
     if (step < project.buildings.size()) {
+        if (sbb_is_alpha24(project.buildings[step].data.version)) {
+            throw std::runtime_error("Alpha 24 building '" + project.buildings[step].name + "' cannot go in a newer map's archive");
+        }
         geometry(project.buildings[step].name, CsxEntryKind::Sbb, rebuild_sbb(project.buildings[step].data));
         return;
     }
@@ -1429,6 +1440,8 @@ void save_active_tab(EditorProject& project, EditorUi& ui, std::string& status) 
 }
 
 std::vector<std::string> game_world_fit_problems(const EditorProject& project) {
+    // These limits are the newer game's, not those of Alpha 24.
+    if (project.city && sbc_is_alpha24(project.city->data.version)) return {};
     if (!project.city_scene_cache_valid) return {};
     const auto& fit = project.city_scene_cache.world_fit;
     const auto pieces = [](std::size_t roads, std::size_t buildings) {
@@ -1451,7 +1464,106 @@ std::vector<std::string> game_world_fit_problems(const EditorProject& project) {
 }
 
 namespace {
+// Alpha 24 loads loose files only: city.sbc, building/*.sbb, block/*.sbl, and
+// texture/*.png, all under data/. Files whose bytes would not change are left alone, and
+// the old copy of every replaced file goes to pafta_backups/<time>/ first.
+void save_alpha24_impl(EditorProject& project, EditorUi& ui, const std::filesystem::path& folder, std::string& status) {
+    namespace fs = std::filesystem;
+    require_complete_project_source(project);
+    const auto output = folder / "city.sbc";
+    if (fs::exists(folder / "city2.sbc")) {
+        throw std::runtime_error("This folder has a newer Sub Rosa map (city2.sbc). Choose an Alpha 24 data folder");
+    }
+    if (fs::is_regular_file(output)) {
+        const auto existing = read_file_bytes(output);
+        if (existing.size() >= 4 && !sbc_is_alpha24(read_le_u32(existing, 0))) {
+            throw std::runtime_error("The city.sbc in this folder is not an Alpha 24 city");
+        }
+    }
+    if (!project.buildblocks.empty()) throw std::runtime_error("Alpha 24 does not support buildblocks. Remove them before saving");
+    const auto check_name = [](const std::string& name) {
+        if (!alpha24_file_name_valid(name)) throw std::runtime_error("Alpha 24 cannot load a file with the name: " + name);
+    };
+
+    auto city = project.city->data;
+    for (auto& placement : city.buildings) {
+        const auto* asset = find_building_asset(project, placement.name);
+        if (asset == nullptr) throw std::runtime_error("Missing or ambiguous building: " + placement.name);
+        placement.name = asset->name;
+    }
+    std::vector<std::pair<fs::path, std::vector<std::uint8_t>>> files;
+    std::vector<std::vector<std::uint8_t>> building_bytes;
+    for (std::size_t i = 0; i < project.buildings.size(); ++i) {
+        const auto& asset = project.buildings[i];
+        const auto& source = project.building_bytes.at(i);
+        check_name(asset.name);
+        if (!sbb_is_alpha24(asset.data.version)) {
+            throw std::runtime_error("Building '" + asset.name + "' is not in an Alpha 24 format");
+        }
+        // A building nobody changed keeps its file exactly.
+        const bool unchanged = !source.empty() && parse_sbb(source) == asset.data;
+        building_bytes.push_back(unchanged ? source : rebuild_sbb_alpha24(asset.data, source));
+        files.emplace_back(folder / "building" / (asset.name + ".sbb"), building_bytes.back());
+    }
+    for (std::size_t i = 0; i < project.blocks.size(); ++i) {
+        check_name(project.blocks[i].name);
+        files.emplace_back(folder / "block" / (project.blocks[i].name + ".sbl"), project.block_bytes.at(i));
+    }
+    if (fs::weakly_canonical(folder) != fs::weakly_canonical(project.root)) {
+        for (const auto& path : files_with_extension(project.root / "texture", ".png")) {
+            files.emplace_back(folder / "texture" / path.filename(), read_file_bytes(path));
+        }
+    }
+    auto map_bytes = rebuild_sbc_alpha24(city, project.city_bytes.value_or(std::vector<std::uint8_t>{}));
+    files.emplace_back(output, map_bytes);
+
+    std::erase_if(files, [](const auto& file) {
+        return fs::is_regular_file(file.first) && read_file_bytes(file.first) == file.second;
+    });
+    std::string backup_note;
+#ifndef __EMSCRIPTEN__
+    const auto backup_folder = folder / "pafta_backups" / std::to_string(
+        std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::system_clock::now().time_since_epoch()).count());
+    std::vector<std::pair<fs::path, std::vector<std::uint8_t>>> backups;
+    for (const auto& file : files) {
+        if (fs::is_regular_file(file.first)) {
+            backups.emplace_back(backup_folder / file.first.lexically_relative(folder), read_file_bytes(file.first));
+        }
+    }
+    // The backup is complete before any game file changes.
+    for (const auto* list : {&backups, &files}) {
+        std::vector<FileWrite> outputs;
+        for (const auto& file : *list) outputs.push_back({file.first, file.second});
+        write_files_transaction(outputs);
+    }
+    if (!backups.empty()) backup_note = ". Old copies are in " + backup_folder.string();
+#else
+    for (const auto& file : files) web_download(file.first.filename().string(), file.second);
+#endif
+    for (std::size_t i = 0; i < project.buildings.size(); ++i) {
+        auto& asset = project.buildings[i];
+        // What is in memory must match the file, or the next save would write it again.
+        asset.data = parse_sbb(building_bytes[i]);
+        asset.path = folder / "building" / (asset.name + ".sbb");
+        asset.dirty = false;
+    }
+    project.building_bytes = std::move(building_bytes);
+    for (auto& asset : project.blocks) asset.dirty = false;
+    project.city = LoadedAsset<SbcMap>{output, output.stem().string(), parse_sbc(map_bytes)};
+    project.city_bytes = std::move(map_bytes);
+    project.city_promotion_failed = false;
+    ui.city_dirty = ui.building_dirty = ui.block_dirty = ui.buildblock_dirty = false;
+    project.saved_undo_depth = project.undo_stack.size();
+    project.city_baseline = project.city->data;
+    status = files.empty() ? std::string{"Alpha 24 map saved: no file had to change"}
+        : "Alpha 24 map saved: " + std::to_string(files.size()) + (files.size() == 1 ? " file" : " files") + " written" + backup_note;
+}
+
 void save_map_impl(EditorProject& project, EditorUi& ui, const std::filesystem::path& folder, std::string& status) {
+    if (project.city && sbc_is_alpha24(project.city->data.version)) {
+        save_alpha24_impl(project, ui, folder, status);
+        return;
+    }
     require_complete_project_source(project);
     const auto output = folder / "city2.sbc";
     // An old map keeps its version, and its district grid is copied as it was loaded.
