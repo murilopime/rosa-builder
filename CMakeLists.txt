@@ -221,6 +221,7 @@ if(NOT EMSCRIPTEN)
     src/edit_history.cpp
     src/block_editor.cpp
     src/file_dialogs.cpp
+    src/game_launch.cpp
     src/mesh_export.cpp
     src/tinygltf_impl.cpp
     src/render_gpu.cpp

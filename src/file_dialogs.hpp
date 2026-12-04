@@ -16,5 +16,8 @@ std::optional<std::filesystem::path> dialog_save_file(
     const std::filesystem::path& default_path, const char* label, const char* extensions);
 std::optional<std::filesystem::path> dialog_pick_folder(
     const std::filesystem::path& default_directory = {});
+std::optional<std::filesystem::path> dialog_pick_game();
+// Starts the game's program, in its own folder. Throws when it cannot.
+void start_game(const std::filesystem::path& exe);
 
 }

@@ -1469,7 +1469,13 @@ namespace {
 // Alpha 24 loads loose files only: city.sbc, building/*.sbb, block/*.sbl, and
 // texture/*.png, all under data/. Files whose bytes would not change are left alone, and
 // the old copy of every replaced file goes to pafta_backups/<time>/ first.
-void save_alpha24_impl(EditorProject& project, EditorUi& ui, const std::filesystem::path& folder, std::string& status) {
+struct Alpha24Files {
+    std::vector<std::pair<std::filesystem::path, std::vector<std::uint8_t>>> files; // city.sbc last
+    std::vector<std::vector<std::uint8_t>> building_bytes;
+    std::vector<std::uint8_t> map_bytes;
+};
+
+Alpha24Files alpha24_map_files(const EditorProject& project, const std::filesystem::path& folder) {
     namespace fs = std::filesystem;
     require_complete_project_source(project);
     const auto output = folder / "city.sbc";
@@ -1493,8 +1499,8 @@ void save_alpha24_impl(EditorProject& project, EditorUi& ui, const std::filesyst
         if (asset == nullptr) throw std::runtime_error("Missing or ambiguous building: " + placement.name);
         placement.name = asset->name;
     }
-    std::vector<std::pair<fs::path, std::vector<std::uint8_t>>> files;
-    std::vector<std::vector<std::uint8_t>> building_bytes;
+    Alpha24Files result;
+    auto& [files, building_bytes, map_bytes] = result;
     for (std::size_t i = 0; i < project.buildings.size(); ++i) {
         const auto& asset = project.buildings[i];
         const auto& source = project.building_bytes.at(i);
@@ -1516,8 +1522,15 @@ void save_alpha24_impl(EditorProject& project, EditorUi& ui, const std::filesyst
             files.emplace_back(folder / "texture" / path.filename(), read_file_bytes(path));
         }
     }
-    auto map_bytes = rebuild_sbc_alpha24(city, project.city_bytes.value_or(std::vector<std::uint8_t>{}));
+    map_bytes = rebuild_sbc_alpha24(city, project.city_bytes.value_or(std::vector<std::uint8_t>{}));
     files.emplace_back(output, map_bytes);
+    return result;
+}
+
+void save_alpha24_impl(EditorProject& project, EditorUi& ui, const std::filesystem::path& folder, std::string& status) {
+    namespace fs = std::filesystem;
+    const auto output = folder / "city.sbc";
+    auto [files, building_bytes, map_bytes] = alpha24_map_files(project, folder);
 
     std::erase_if(files, [](const auto& file) {
         return fs::is_regular_file(file.first) && read_file_bytes(file.first) == file.second;
@@ -1562,6 +1575,76 @@ void save_alpha24_impl(EditorProject& project, EditorUi& ui, const std::filesyst
         : "Alpha 24 map saved: " + std::to_string(files.size()) + (files.size() == 1 ? " file" : " files") + " written" + backup_note;
 }
 
+} // namespace
+
+std::filesystem::path find_alpha24_game(const std::filesystem::path& data) {
+    namespace fs = std::filesystem;
+    fs::path found;
+    const auto folder = fs::absolute(data).lexically_normal().parent_path();
+    for (const auto& path : files_with_extension(folder, ".exe")) {
+        auto name = path.filename().u8string();
+        std::ranges::transform(name, name.begin(), [](char8_t c) { return c >= u8'A' && c <= u8'Z' ? static_cast<char8_t>(c + 32) : c; });
+        if (name.find(u8"rosa") == std::u8string::npos) continue;
+        const std::u8string_view others[] = {u8"server", u8"dedicated", u8"launcher", u8"builder"};
+        if (std::ranges::any_of(others, [&](auto other) { return name.find(other) != std::u8string::npos; })) continue;
+        if (!found.empty()) return {};
+        found = path;
+    }
+    return found;
+}
+
+std::filesystem::path prepare_alpha24_test(const EditorProject& project, const std::filesystem::path& game_exe, const std::filesystem::path& test) {
+    namespace fs = std::filesystem;
+    if (!project.city || !sbc_is_alpha24(project.city->data.version)) throw std::runtime_error("Open an Alpha 24 map first");
+    const auto game = game_exe.parent_path();
+    if (!fs::is_regular_file(game_exe) || !fs::is_directory(game / "data") || !fs::is_directory(game / "texture")) {
+        throw std::runtime_error("Choose the program in the Alpha 24 game's folder, beside its data and texture folders");
+    }
+    // Everything that can be refused is refused before any file is written.
+    const auto data = test / "data";
+    const auto map = alpha24_map_files(project, data);
+
+    // Only a folder made here is ever emptied.
+    const auto marker = test / "rosa_builder_test.txt";
+    const auto source = fs::weakly_canonical(game_exe).u8string();
+    const std::vector<std::uint8_t> mark{source.begin(), source.end()};
+    if (fs::exists(test) && !fs::is_empty(test)) {
+        if (!fs::is_regular_file(marker)) throw std::runtime_error("The test folder has other files in it");
+        if (read_file_bytes(marker) != mark) fs::remove_all(test);
+        else fs::remove_all(data);
+    }
+    fs::create_directories(data);
+    write_file_bytes(marker, mark);
+
+    const auto copy = [](const fs::path& from, const fs::path& to) {
+        if (fs::is_regular_file(to) && fs::file_size(to) == fs::file_size(from) && fs::last_write_time(to) == fs::last_write_time(from)) return;
+        fs::create_directories(to.parent_path());
+        fs::copy_file(from, to, fs::copy_options::overwrite_existing);
+        fs::last_write_time(to, fs::last_write_time(from));
+    };
+    const auto copy_folder = [&](const fs::path& from, const fs::path& to) {
+        if (!fs::is_directory(from)) return;
+        for (auto entry = fs::recursive_directory_iterator{from}; entry != fs::recursive_directory_iterator{}; ++entry) {
+            if (entry->is_directory() && entry->path().filename() == "pafta_backups") entry.disable_recursion_pending();
+            else if (entry->is_regular_file()) copy(entry->path(), to / entry->path().lexically_relative(from));
+        }
+    };
+    const auto exe = test / game_exe.filename();
+    copy(game_exe, exe);
+    for (const char* extension : {".dll", ".txt"}) {
+        for (const auto& path : files_with_extension(game, extension)) {
+            if (path.filename() != marker.filename()) copy(path, test / path.filename());
+        }
+    }
+    for (const char* folder : {"shader", "sound", "texture"}) copy_folder(game / folder, test / folder);
+    // What the map's folder lacks comes from the game's.
+    copy_folder(game / "data", data);
+    copy_folder(project.root, data);
+    for (const auto& [path, bytes] : map.files) write_file_bytes(path, bytes);
+    return exe;
+}
+
+namespace {
 void save_map_impl(EditorProject& project, EditorUi& ui, const std::filesystem::path& folder, std::string& status) {
     if (project.city && sbc_is_alpha24(project.city->data.version)) {
         save_alpha24_impl(project, ui, folder, status);

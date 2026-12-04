@@ -62,6 +62,14 @@ std::optional<std::filesystem::path> dialog_open_material_image() {
     return path_from_utf8(selected.get());
 }
 
+std::optional<std::filesystem::path> dialog_pick_game() {
+    NFD::Guard guard;
+    NFD::UniquePathU8 selected;
+    const nfdu8filteritem_t filters[] = {{"Sub Rosa", "exe"}};
+    if (!dialog_accepted(NFD::OpenDialog(selected, filters, 1))) return std::nullopt;
+    return path_from_utf8(selected.get());
+}
+
 std::optional<std::filesystem::path> dialog_save_file(
     const std::filesystem::path& default_path, const char* label, const char* extensions) {
     NFD::Guard guard;

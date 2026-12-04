@@ -594,6 +594,8 @@ void load_preferences(EditorUi& ui) {
             read_bool(ui.loose_files_win);
         } else if (key == "export.mesh_folder") {
             ui.mesh_export_folder = value;
+        } else if (key == "game_exe") {
+            ui.game_exe = value;
         }
     }
     for (std::size_t i = 0; i < ui.camera_fly_speeds.size(); ++i) {
@@ -657,6 +659,7 @@ void save_preferences(const EditorUi& ui) {
     out << "window.outliner=" << (ui.show_library_window ? 1 : 0) << '\n';
     out << "window.properties=" << (ui.show_properties_window ? 1 : 0) << '\n';
     out << "window.assets=" << (ui.show_asset_drawer ? 1 : 0) << '\n';
+    out << "game_exe=" << ui.game_exe << '\n';
     out << "export.mesh_folder=" << ui.mesh_export_folder << '\n';
     out << "load.remember_order=" << (ui.remember_load_order ? 1 : 0) << '\n';
     out << "render.terrain_distance=" << ui.terrain_distance << '\n';

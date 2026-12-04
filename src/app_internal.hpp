@@ -715,6 +715,13 @@ struct EditorProject {
         std::vector<CityTileCell> tiles;
         GpuBuildingRenderModel model;
     } pending_roads;
+    // Alpha 24 ground that was painted after the shown mesh was built, with the map's
+    // tile revision then, and the mesh that shows it, and what is under the brush, at once.
+    struct PendingGround {
+        std::vector<std::pair<std::array<std::int32_t, 2>, std::uint64_t>> cells;
+        std::size_t key{};
+        GpuBuildingRenderModel model;
+    } pending_ground;
     // The Pieces tab preview comes from one city-block definition and the current
     // block-mesh catalog. Keep it between frames and rebuild it after edits.
     CityBlockPreviewScene cached_city_block_preview_scene;
@@ -1240,6 +1247,8 @@ struct EditorUi {
     bool blender_mouse{true};
     // The folder Export mesh writes to; empty asks the first time.
     std::string mesh_export_folder;
+    bool show_test_game{};
+    std::string game_exe; // UTF-8; which game "Test in game" opens
     float render_scale{1.0F};        // 3D view resolution, 0.5..1
     float building_distance{0.0F};
     bool half_textures{false};
@@ -1521,6 +1530,11 @@ void export_building_sbb(EditorProject& project, std::size_t index, std::string&
 void export_block_sbl(EditorProject& project, std::size_t index, std::string& status);
 void save_map_to(EditorProject& project, EditorUi& ui, const std::filesystem::path& folder, std::string& status);
 void request_map_save(EditorProject& project, EditorUi& ui, const std::filesystem::path& folder, std::string& status);
+// The game's program beside an Alpha 24 data folder; empty unless there is exactly one.
+std::filesystem::path find_alpha24_game(const std::filesystem::path& data);
+// Copies the game with this map, as it is now, into `test`, and returns the copied program.
+// Neither the game's folder nor the map's changes.
+std::filesystem::path prepare_alpha24_test(const EditorProject& project, const std::filesystem::path& game_exe, const std::filesystem::path& test);
 void service_project_file_jobs(EditorProject& project, EditorUi& ui, std::string& status);
 bool project_file_jobs_pending(const EditorProject& project);
 bool project_map_save_pending(const EditorProject& project);
@@ -1671,7 +1685,7 @@ void draw_city_cursor(CityGridPoint point, float unit_size, CityTool tool);
 void set_grid_view(const Camera3D& camera, float viewport_height);
 // Placement grid around the city tool's target. cell_fill tints the target cell
 // (pieces, buildings); otherwise the lines through the point are highlighted.
-void draw_city_edit_grid(CityGridPoint center, const MapScene& scene, Color accent, bool cell_fill);
+void draw_city_edit_grid(CityGridPoint center, const MapScene& scene, Color accent, bool cell_fill, float lift = 0.0F);
 // Selection and hover overlay in Roads mode: a different look for the selected node,
 // the selected road, and the node or road under the cursor (hover_city_* in ui).
 void draw_city_block_preview(EditorProject& project, const SbcCityBlock& city_block, const std::vector<NamedBlockMesh>& meshes, std::size_t city_block_index, std::size_t selected_layer, std::size_t selected_slot);
@@ -1752,6 +1766,12 @@ inline constexpr std::array<Alpha24GroundKind, 7> alpha24_ground_kinds{{
     {"Flat asphalt", 7, false}, {"Low wall", 8, true}, {"Corner post", 12, true},
 }};
 std::uint8_t alpha24_brush_tile(const EditorUi& ui);
+// Forgets painted ground that the shown mesh has.
+void prune_pending_ground(EditorProject& project);
+// What the ground brush looks like: `under` is the cells it would paint now.
+BuildingRenderBuffer pending_ground_buffer(const EditorProject& project, const EditorUi& ui, const std::vector<GridCell>& under);
+// The cells from a (left out) to b, so a quick drag leaves no gaps.
+std::vector<GridCell> stroke_cells(GridCell a, GridCell b);
 // Keeps an Alpha 24 city's fixed heights, and gives its placements their building's size.
 void sync_alpha24_city(EditorProject& project);
 void sync_alpha24_placement(const EditorProject& project, SbcBuilding& placement);

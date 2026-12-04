@@ -676,6 +676,37 @@ void test_folder(const fs::path& game) {
     save(project, ui, data, status);
     require(folder_files(data) == original, "clearing the paint did not restore the same bytes");
 
+    // Painted ground shows before the city's mesh is built again.
+    {
+        const auto keep = project.city->data.alpha24_tiles;
+        project.pending_ground.cells.clear();
+        ui.ground_kind = 1;
+        ui.ground_material = 0;
+        set_city_piece_voxel(project, ui, {401, 6, 401});
+        set_city_piece_voxel(project, ui, {401, 6, 401});
+        require(project.pending_ground.cells.size() == 1, "painting the same cell twice");
+        const auto painted = pending_ground_buffer(project, ui, {});
+        require(!painted.triangles.empty() && std::ranges::all_of(painted.vertices, [](const auto& v) {
+            return v.position.x >= 1604.0F && v.position.x <= 1608.0F && v.position.z >= 1604.0F && v.position.z <= 1608.0F;
+        }), "painted ground is not shown");
+        const auto revision = project.city->data.alpha24_tiles.revision;
+        require(pending_ground_buffer(project, ui, {{402, 6, 401}}).triangles.size() > painted.triangles.size() &&
+            project.city->data.alpha24_tiles.revision == revision, "the brush's preview");
+        project.city_scene_gpu_valid = true;
+        project.city_scene_cache_fingerprint = 1;
+        project.city_scene_current_fingerprint = 2;
+        project.city_scene_cache.alpha24_revision = revision - 1;
+        prune_pending_ground(project);
+        require(project.pending_ground.cells.size() == 1, "forgot ground that is not shown");
+        project.city_scene_cache.alpha24_revision = revision;
+        prune_pending_ground(project);
+        require(project.pending_ground.cells.empty(), "kept ground that is shown");
+        require(stroke_cells({0, 6, 0}, {4, 6, 2}).size() == 4 && stroke_cells({0, 6, 0}, {4, 6, 2}).back() == GridCell{4, 6, 2}, "a quick drag");
+        project.city->data.alpha24_tiles = keep;
+        project.city_scene_gpu_valid = false;
+        project.city_scene_cache.alpha24_revision = 0;
+    }
+
     // A rejected save leaves everything alone.
     const auto backups = backup_count(data);
     project.city->data.portals.emplace_back();
@@ -696,6 +727,33 @@ void test_folder(const fs::path& game) {
 }
 } // namespace
 
+// "Test in game" makes a copy with the map as edited, and changes nothing else.
+void test_play(const fs::path& game, const fs::path& test) {
+    std::string error;
+    auto loaded = load_project_folder(game, error, false, nullptr, false);
+    require(loaded.has_value(), "open: " + error);
+    auto& project = *loaded;
+    require(find_alpha24_game(project.root).empty(), "found a game that is not there");
+    for (const char* name : {"subrosa.exe", "subrosadedicated.exe", "tool.exe", "lib.dll", "notes.zip", "texture/font.png", "data/weapon/gun.csm"}) {
+        write_file_bytes(game / name, {1, 2, 3});
+    }
+    const auto exe = find_alpha24_game(project.root);
+    require(exe.filename() == "subrosa.exe", "find the game");
+    const auto before = folder_files(game);
+    project.city->data.buildings.front().x += 4;
+    const auto edited = project.city->data;
+    require(prepare_alpha24_test(project, exe, test) == test / "subrosa.exe", "the copied game");
+    write_file_bytes(test / "data/building/stale.sbb", {1});
+    prepare_alpha24_test(project, exe, test);
+    require(folder_files(game) == before, "the game or the map changed");
+    require(parse_sbc(read_file_bytes(test / "data/city.sbc")).buildings.front().x == edited.buildings.front().x, "the edited map");
+    require(fs::exists(test / "lib.dll") && fs::exists(test / "texture/font.png") && fs::exists(test / "data/weapon/gun.csm"), "the game's files");
+    require(!fs::exists(test / "notes.zip") && !fs::exists(test / "tool.exe") && !fs::exists(test / "data/building/stale.sbb"), "other files");
+    write_file_bytes(test.parent_path() / "mine/file.txt", {1});
+    rejects([&] { prepare_alpha24_test(project, exe, test.parent_path() / "mine"); }, "a folder with other files");
+    rejects([&] { prepare_alpha24_test(project, game / "data/city.sbc", test); }, "a program outside a game's folder");
+}
+
 int main() {
     const auto root = fs::temp_directory_path() /
         ("pafta-alpha24-" + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
@@ -713,6 +771,8 @@ int main() {
         write_file_bytes(root / "made/data/building/house.sbb", make_sbb(10));
         write_file_bytes(root / "made/data/building/old.sbb", make_sbb(6));
         write_file_bytes(root / "made/data/texture/brick.png", {1, 2, 3});
+        fs::copy(root / "made", root / "play", fs::copy_options::recursive);
+        test_play(root / "play", root / "test_game");
         test_folder(root / "made");
         if (const char* real = std::getenv("PAFTA_ALPHA24_DATA")) {
             fs::create_directories(root / "real");

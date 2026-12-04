@@ -4848,7 +4848,10 @@ void update_city_road_visibility(EditorProject& project) {
 }
 
 bool adopt_city_scene_result(EditorProject& project, CitySceneBuild built, std::uint64_t fingerprint, bool complete) {
-    if (fingerprint != project.city_scene_current_fingerprint) return false;
+    // While ground is painted the map changes all the time: an older result still shows
+    // more of it than what is on screen, and the next build brings the rest.
+    const bool painting = !complete && !project.pending_ground.cells.empty() && built.scene.alpha24_revision > project.city_scene_cache.alpha24_revision;
+    if (fingerprint != project.city_scene_current_fingerprint && !painting) return false;
     auto& scene = built.scene;
     // Terrain detail workers read the terrain this replaces.
     for (auto& [key, job] : project.terrain_detail_jobs) job.mesh.wait();
@@ -5300,12 +5303,12 @@ void draw_city_cursor(CityGridPoint point, float unit_size, CityTool tool) {
 // the floor of world cells at level*4 + 0.25, where roads, pieces, and buildings
 // rest. Lines every 8 cells mark district sectors, the lines through the cursor are
 // its X (red) and Z (blue) axes, and `cell_fill` tints the cell.
-void draw_city_edit_grid(CityGridPoint center, const MapScene& scene, Color accent, bool cell_fill) {
+void draw_city_edit_grid(CityGridPoint center, const MapScene& scene, Color accent, bool cell_fill, float lift) {
     const auto unit = scene.unit_size > 0.0F ? scene.unit_size : 4.0F;
     constexpr std::int32_t half_cells = 24;
     WorkGrid grid;
     grid.unit = unit;
-    grid.y = static_cast<float>(center.y) * unit + 0.25F + 0.03F;
+    grid.y = static_cast<float>(center.y) * unit + 0.25F + 0.03F + lift;
     grid.x0 = center.x - half_cells;
     grid.x1 = center.x + half_cells;
     grid.z0 = center.z - half_cells;

@@ -71,6 +71,63 @@ void report_failure(std::string& status, std::string message) {
     g_failure_message = std::move(message);
 }
 
+#ifdef _WIN32
+namespace {
+// Explains how to start a game that nobody else sees, and opens it.
+void draw_test_game(EditorProject& project, EditorUi& ui, std::string& status) {
+    const auto utf8 = [](const std::filesystem::path& path) {
+        const auto text = path.u8string();
+        return std::string{text.begin(), text.end()};
+    };
+    auto exe = std::filesystem::path{std::u8string{ui.game_exe.begin(), ui.game_exe.end()}};
+    std::error_code error;
+    if (exe.empty() || !std::filesystem::is_regular_file(exe, error)) exe = find_alpha24_game(project.root);
+    if (!ImGui::IsPopupOpen("Test in game###TestGame")) ImGui::OpenPopup("Test in game###TestGame");
+    ImGui::SetNextWindowPos(ImGui::GetMainViewport()->GetCenter(), ImGuiCond_Appearing, ImVec2(0.5F, 0.5F));
+    ImGui::SetNextWindowSize(ImVec2(520.0F, 0.0F));
+    if (!ImGui::BeginPopupModal("Test in game###TestGame", &ui.show_test_game, ImGuiWindowFlags_AlwaysAutoResize)) return;
+    ImGui::TextWrapped("Opens Sub Rosa with the map as it is now. It runs in a separate copy: your game and your map files are not changed, and the map is not saved.");
+    ImGui::Spacing();
+    ImGui::TextWrapped("In the game:");
+    ImGui::BulletText("%s", tr("1. Click Start."));
+    ImGui::BulletText("%s", tr("2. Click Host to turn it off (it starts on)."));
+    ImGui::BulletText("%s", tr("3. Click Start again."));
+    ImGui::TextWrapped("With Host on, the game shows your match on the public server list.");
+    ImGui::Separator();
+    if (exe.empty()) ImGui::TextWrapped("The game was not found beside the map. Choose its program.");
+    else ImGui::TextWrapped("%s", (std::string{tr("Game:")} + " " + utf8(exe)).c_str());
+    const bool choose = ImGui::Button("Choose the game...");
+    ImGui::SameLine();
+    ImGui::BeginDisabled(exe.empty());
+    const bool open = ImGui::Button("Open the game");
+    ImGui::EndDisabled();
+    ImGui::SameLine();
+    bool close = ImGui::Button("Cancel");
+    try {
+        if (choose) {
+            if (const auto picked = dialog_pick_game()) {
+                ui.game_exe = utf8(*picked);
+                save_preferences(ui);
+            }
+        } else if (open) {
+            close = true;
+            if (project_file_jobs_pending(project)) throw std::runtime_error("A file operation is still running. Wait for it to finish.");
+            commit_pending_edits(project, ui);
+            start_game(prepare_alpha24_test(project, exe, preferences_path().parent_path() / "test_game"));
+            status = "Opening Sub Rosa with this map";
+        }
+    } catch (const std::exception& problem) {
+        report_failure(status, std::string{"The game could not be opened: "} + problem.what());
+    }
+    if (close) {
+        ui.show_test_game = false;
+        ImGui::CloseCurrentPopup();
+    }
+    ImGui::EndPopup();
+}
+}
+#endif
+
 void release_web_project(const std::filesystem::path& root) {
 #ifdef __EMSCRIPTEN__
     const auto path = root.string();
@@ -2794,6 +2851,37 @@ std::uint8_t alpha24_brush_tile(const EditorUi& ui) {
     return static_cast<std::uint8_t>((kind << 4U) | static_cast<unsigned>(std::clamp(ui.ground_material, 0, 2)));
 }
 
+void prune_pending_ground(EditorProject& project) {
+    if (!project.city_scene_gpu_valid) return;
+    const auto shown = project.city_scene_cache.alpha24_revision;
+    if (project.city_scene_cache_fingerprint == project.city_scene_current_fingerprint) project.pending_ground.cells.clear();
+    else std::erase_if(project.pending_ground.cells, [&](const auto& cell) { return cell.second <= shown; });
+}
+
+BuildingRenderBuffer pending_ground_buffer(const EditorProject& project, const EditorUi& ui, const std::vector<GridCell>& under) {
+    SbcMap map;
+    map.alpha24_tiles = project.city->data.alpha24_tiles;
+    std::vector<std::array<std::int32_t, 2>> cells;
+    for (const auto& [at, revision] : project.pending_ground.cells) cells.push_back(at);
+    for (const auto& at : under) {
+        set_alpha24_tile(map, at[0], at[2], alpha24_brush_tile(ui));
+        if (std::array<std::int32_t, 2> cell{at[0], at[2]}; std::ranges::find(cells, cell) == cells.end()) cells.push_back(cell);
+    }
+    return build_alpha24_ground_cells(map, project.city_scene_cache, cells);
+}
+
+std::vector<GridCell> stroke_cells(GridCell a, GridCell b) {
+    const int steps = std::max({1, std::abs(b[0] - a[0]), std::abs(b[2] - a[2])});
+    std::vector<GridCell> cells;
+    for (int i = 1; i <= steps; ++i) {
+        const auto along = [&](std::size_t axis) {
+            return a[axis] + static_cast<std::int32_t>(std::lround(static_cast<double>(b[axis] - a[axis]) * i / steps));
+        };
+        cells.push_back({along(0), b[1], along(2)});
+    }
+    return cells;
+}
+
 void sync_alpha24_placement(const EditorProject& project, SbcBuilding& placement) {
     const auto* asset = find_building_asset(project, placement.name);
     placement.y = alpha24_city_level;
@@ -2827,7 +2915,15 @@ std::string piece_brush_mesh_name(const EditorProject& project, const EditorUi& 
 
 void set_city_piece_voxel(EditorProject& project, EditorUi& ui, CityGridPoint point) {
     if (project_is_alpha24(project)) {
+        const auto before = project.city->data.alpha24_tiles.revision;
         if (set_alpha24_tile(project.city->data, point.x, point.z, alpha24_brush_tile(ui))) ui.city_dirty = true;
+        if (const auto now = project.city->data.alpha24_tiles.revision; now != before) {
+            auto& cells = project.pending_ground.cells;
+            const std::array<std::int32_t, 2> at{point.x, point.z};
+            const auto found = std::ranges::find_if(cells, [&](const auto& cell) { return cell.first == at; });
+            if (found == cells.end()) cells.emplace_back(at, now);
+            else found->second = now;
+        }
         return;
     }
     if (!project.city || project.city->data.version < 11 || (project.blocks.empty() && !ui.place_piece_solid)) return;
@@ -4403,6 +4499,68 @@ std::optional<CityGridPoint> city_placement_point_under_mouse(EditorProject& pro
     if (ui.place_height_locked) return city_grid_point_on_plane_under_mouse(camera, mouse, size, ui.place_height_y, cell);
     return raised(cell ? city_surface_cell_under_mouse(project, camera, mouse, size)
         : city_surface_point_under_mouse(project, camera, mouse, size), ui.place_height_offset);
+}
+
+// The Piece tool's cell. Alpha 24 paints its one ground level, whatever is in the way.
+std::optional<CityGridPoint> city_piece_cell_under_mouse(EditorProject& project, const EditorUi& ui,
+    const Camera3D& camera, Vector2 mouse, Vector2 size, std::optional<int> level = std::nullopt) {
+    if (!project_is_alpha24(project)) {
+        return level ? city_grid_point_on_plane_under_mouse(camera, mouse, size, *level, true)
+                     : city_placement_point_under_mouse(project, ui, camera, mouse, size, true);
+    }
+    const auto ray = get_viewport_mouse_ray(camera, mouse, size);
+    const auto hit = ray_horizontal_plane_hit({ray.position.x, ray.position.y, ray.position.z},
+        {ray.direction.x, ray.direction.y, ray.direction.z}, static_cast<float>(alpha24_city_level) * 4.0F + 0.5F);
+    if (!hit) return std::nullopt;
+    return CityGridPoint{static_cast<std::int32_t>(std::floor(hit->x / 4.0F)), alpha24_city_level, static_cast<std::int32_t>(std::floor(hit->z / 4.0F))};
+}
+
+// Alpha 24's ground brush: the grid, what it would paint, and its outline (red where
+// nothing can be painted or a building covers it).
+void draw_alpha24_ground_brush(EditorProject& project, const EditorUi& ui, std::optional<CityGridPoint> cell, const std::vector<GridCell>& under) {
+    prune_pending_ground(project);
+    auto& pending = project.pending_ground;
+    if (pending.cells.empty() && !cell) return;
+    std::size_t key = 1469598103934665603ULL;
+    const auto mix = [&](std::uint64_t value) { key = (key ^ static_cast<std::size_t>(value)) * static_cast<std::size_t>(1099511628211ULL); };
+    mix(project.city->data.alpha24_tiles.revision);
+    mix(project.city_scene_cache.alpha24_revision);
+    mix(pending.cells.size());
+    mix(alpha24_brush_tile(ui));
+    for (const auto& at : under) {
+        mix(static_cast<std::uint32_t>(at[0]));
+        mix(static_cast<std::uint32_t>(at[2]));
+    }
+    if (pending.key != key) {
+        pending.key = key;
+        // ponytail: a huge box shows only its outline until it is let go.
+        const auto buffer = pending_ground_buffer(project, ui, under.size() > 4096U ? std::vector<GridCell>{} : under);
+        unload_city_render_model(pending.model);
+        pending.model = {};
+        if (!buffer.triangles.empty()) pending.model = upload_city_tile_model(buffer, project, false);
+    }
+    draw_road_preview_model(pending.model);
+    if (!cell) return;
+    constexpr float unit = 4.0F;
+    draw_city_edit_grid(*cell, project.city_scene_cache, Color{91, 166, 206, 255}, true, 0.3F);
+    const float y = static_cast<float>(alpha24_city_level) * unit + 0.6F;
+    const auto outline = [&](float x0, float z0, float x1, float z1, Color color) {
+        DrawCubeV({(x0 + x1) * 0.5F, y, z0}, {x1 - x0 + 0.2F, 0.05F, 0.2F}, color);
+        DrawCubeV({(x0 + x1) * 0.5F, y, z1}, {x1 - x0 + 0.2F, 0.05F, 0.2F}, color);
+        DrawCubeV({x0, y, (z0 + z1) * 0.5F}, {0.2F, 0.05F, z1 - z0}, color);
+        DrawCubeV({x1, y, (z0 + z1) * 0.5F}, {0.2F, 0.05F, z1 - z0}, color);
+    };
+    const auto blocked = [&](const GridCell& at) {
+        return at[0] < 1 || at[2] < 1 || at[0] > 510 || at[2] > 510 || alpha24_building_cell(project.city_scene_cache, at[0], at[2]);
+    };
+    constexpr Color good{120, 220, 140, 255}, bad{235, 80, 70, 255};
+    if (under.size() > 4096U) {
+        const auto& a = under.front();
+        const auto& b = under.back();
+        outline(std::min(a[0], b[0]) * unit, std::min(a[2], b[2]) * unit, (std::max(a[0], b[0]) + 1) * unit, (std::max(a[2], b[2]) + 1) * unit, good);
+        return;
+    }
+    for (const auto& at : under) outline(at[0] * unit, at[2] * unit, (at[0] + 1) * unit, (at[2] + 1) * unit, blocked(at) ? bad : good);
 }
 
 // Moves road junctions up or down one cell level at a time.
@@ -6397,7 +6555,29 @@ int run_editor_app() {
                                 ui.placement_conflict.empty() ? Color{235, 190, 78, 230} : Color{230, 70, 60, 240});
                             draw_city_edit_grid(*city_cursor, city_scene, Color{235, 190, 78, 255}, false);
                         }
-                        if (ui.city_tool == CityTool::Piece) {
+                        if (project_is_alpha24(*project)) {
+                            const bool painting = ui.city_tool == CityTool::Piece && is_viewport_hovered && !IsCursorHidden();
+                            auto cell = painting
+                                ? city_piece_cell_under_mouse(*project, ui, camera, viewport_mouse_pos, last_viewport_size) : std::nullopt;
+                            // Visual testing: paints a row, a cell a frame, with the brush ahead of it.
+                            if (const char* at = std::getenv("PAFTA_SCREENSHOT_GROUND"); at && screenshot_tab == "ground") {
+                                static int painted = 0;
+                                int x = 0, z = 0;
+                                if (std::sscanf(at, "%d,%d", &x, &z) == 2) {
+                                    if (painted < 200) set_city_piece_voxel(*project, ui, {x + painted, 6, z});
+                                    cell = CityGridPoint{x + ++painted, 6, z};
+                                }
+                                std::printf("ground: pending %zu shown %llu now %llu\n", project->pending_ground.cells.size(),
+                                    static_cast<unsigned long long>(project->city_scene_cache.alpha24_revision),
+                                    static_cast<unsigned long long>(project->city->data.alpha24_tiles.revision));
+                            }
+                            std::vector<GridCell> under;
+                            if (cell) {
+                                under = ui.brush_box_start ? brush_box_cells(grid_cell(*ui.brush_box_start), grid_cell(*cell))
+                                                           : brush_stamp_cells(ui.piece_brush, grid_cell(*cell), ui.brush_radius);
+                            }
+                            draw_alpha24_ground_brush(*project, ui, cell, under);
+                        } else if (ui.city_tool == CityTool::Piece) {
                             if (const auto cell = city_placement_point_under_mouse(*project, ui, camera, viewport_mouse_pos, last_viewport_size, true)) {
                                 // The piece as it will look: its mesh with the brush's textures.
                                 if (!project_is_alpha24(*project)) draw_piece_preview(*project, piece_brush_mesh_name(*project, ui), ui.place_piece_textures,
@@ -6807,7 +6987,7 @@ int run_editor_app() {
                     ui.place_click_start = viewport_mouse_pos;
                 } else if (ui.city_tool == CityTool::Piece) {
                     // Starts the drag stroke, which stays on this cell's layer. Box fills on release.
-                    if (const auto cell = city_placement_point_under_mouse(*project, ui, camera, viewport_mouse_pos, last_viewport_size, true)) {
+                    if (const auto cell = city_piece_cell_under_mouse(*project, ui, camera, viewport_mouse_pos, last_viewport_size)) {
                         if (ui.piece_brush == BrushMode::Box) ui.brush_box_start = *cell;
                         else for (const auto& c : brush_stamp_cells(ui.piece_brush, grid_cell(*cell), ui.brush_radius)) set_city_piece_voxel(*project, ui, grid_point(c));
                         ui.drag_stamp_cell = *cell;
@@ -7066,7 +7246,7 @@ int run_editor_app() {
         if (IsMouseButtonReleased(MOUSE_BUTTON_LEFT) && project && ui.brush_box_start) {
             const auto start = grid_cell(*ui.brush_box_start);
             if (ui.tab == EditorTab::City && project->city && ui.city_tool == CityTool::Piece) {
-                if (const auto end = city_grid_point_on_plane_under_mouse(camera, viewport_mouse_pos, last_viewport_size, start[1], true)) {
+                if (const auto end = city_piece_cell_under_mouse(*project, ui, camera, viewport_mouse_pos, last_viewport_size, start[1])) {
                     begin_city_action(*project, ui, "place pieces");
                     for (const auto& cell : brush_box_cells(start, grid_cell(*end))) set_city_piece_voxel(*project, ui, grid_point(cell));
                 }
@@ -7158,7 +7338,7 @@ int run_editor_app() {
                 } else if (ui.drag_stamp_cell.has_value()) {
                     // A stroke stays on its first cell's layer, so dragging over the
                     // pieces it just placed doesn't stack new ones on top.
-                    cursor = city_grid_point_on_plane_under_mouse(camera, viewport_mouse_pos, last_viewport_size, ui.drag_stamp_cell->y, true);
+                    cursor = city_piece_cell_under_mouse(*project, ui, camera, viewport_mouse_pos, last_viewport_size, ui.drag_stamp_cell->y);
                 }
                 if (cursor.has_value() && (!ui.drag_stamp_cell.has_value() || !(*ui.drag_stamp_cell == *cursor))) {
                     if (ui.city_tool == CityTool::Erase) {
@@ -7166,7 +7346,11 @@ int run_editor_app() {
                         const Vec3 rd{ray.direction.x, ray.direction.y, ray.direction.z};
                         erase_city_thing_under_cursor(*project, ui, project->city_scene_cache, ro, rd, status);
                     } else {
-                        for (const auto& c : brush_stamp_cells(ui.piece_brush, grid_cell(*cursor), ui.brush_radius)) set_city_piece_voxel(*project, ui, grid_point(c));
+                        const auto path = project_is_alpha24(*project) && ui.drag_stamp_cell
+                            ? stroke_cells(grid_cell(*ui.drag_stamp_cell), grid_cell(*cursor)) : std::vector<GridCell>{grid_cell(*cursor)};
+                        for (const auto& at : path) {
+                            for (const auto& c : brush_stamp_cells(ui.piece_brush, at, ui.brush_radius)) set_city_piece_voxel(*project, ui, grid_point(c));
+                        }
                     }
                     ui.drag_stamp_cell = *cursor;
                 }
@@ -7229,6 +7413,9 @@ int run_editor_app() {
         bool open_folder_requested = open_folder_hotkey_requested;
         bool new_map_requested = false;
         bool export_mesh_requested = false;
+#ifdef _WIN32
+        static const bool screenshot_test_game = std::getenv("PAFTA_SCREENSHOT_TEST_GAME") != nullptr;
+#endif
         bool run_export_after_popup = false;
 
 
@@ -7463,9 +7650,19 @@ int run_editor_app() {
                 }
                 ImGui::EndMenu();
             }
+#ifdef _WIN32
+            if (project && project->city && sbc_is_alpha24(project->city->data.version)) {
+                if (ImGui::MenuItem(ICON_FA_PLAY " Test in game") || screenshot_test_game) ui.show_test_game = true;
+                if (ImGui::IsItemHovered()) ImGui::SetTooltip("Open Sub Rosa with the map as it is now, without saving it.");
+            }
+#endif
             ImGui::EndMainMenuBar();
         }
 
+
+#ifdef _WIN32
+        if (ui.show_test_game && project) draw_test_game(*project, ui, status);
+#endif
 
         // Fill the thumbnail caches a few at a time each frame after loading, and show
         // a loading screen with progress until the render buffers and thumbnails are ready.
@@ -8371,6 +8568,9 @@ int run_editor_app() {
                     }
                 }
                 if (const char* language = std::getenv("PAFTA_LANGUAGE")) set_ui_language(std::string_view{language} == "pt" ? UiLanguage::Portuguese : UiLanguage::English);
+                if (screenshot_tab == "ground") {
+                    ui.city_tool = CityTool::Piece;
+                }
                 if (screenshot_tab == "buildings_below") {
                     ui.tab = EditorTab::Buildings;
                     ui.building_show_below = true;

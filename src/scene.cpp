@@ -3230,7 +3230,7 @@ std::unordered_set<std::uint64_t> alpha24_building_cells(const SbcMap& map, cons
 // Adds the ground and its tiles to the road mesh. Like the rest of this mesh, cells sit
 // 0.25 above their level. Nothing here is tagged as a road tile.
 void append_alpha24_ground(BuildingRenderBuffer& buffer, const SbcMap& map, const std::vector<CityTileCell>& roads,
-    const std::unordered_set<std::uint64_t>& building_cells) {
+    const std::unordered_set<std::uint64_t>& building_cells, const std::vector<std::array<std::int32_t, 2>>* only = nullptr) {
     if (!map.alpha24_tiles.bytes || map.alpha24_tiles.bytes->size() != alpha24_tile_bytes) return;
     const auto& tiles = *map.alpha24_tiles.bytes;
     const auto tile_at = [&](std::int32_t x, std::int32_t z) -> unsigned {
@@ -3273,11 +3273,11 @@ void append_alpha24_ground(BuildingRenderBuffer& buffer, const SbcMap& map, cons
     // there was none. What a plate or block covers is left out.
     const auto open_ground = [&](std::int32_t x, std::int32_t z) {
         const auto kind = tile_at(x, z) >> 4U;
-        if (road[static_cast<std::size_t>(z) * 512U + static_cast<std::size_t>(x)]) return false;
+        if (tile_at(x, z) == 0U && road[static_cast<std::size_t>(z) * 512U + static_cast<std::size_t>(x)]) return false;
         if (kind == 1U || kind == 6U || kind >= 8U) return building_cells.contains(CityCornerStampMap::key(x, z));
         return tile_at(x, z) != 0U || alpha24_ground_cell(x, z);
     };
-    for (std::int32_t z = 0; z < 512; ++z) {
+    for (std::int32_t z = 0; z < 512 && only == nullptr; ++z) {
         for (std::int32_t x = 0; x < 512;) {
             if (!open_ground(x, z)) { ++x; continue; }
             const auto start = x;
@@ -3286,29 +3286,37 @@ void append_alpha24_ground(BuildingRenderBuffer& buffer, const SbcMap& map, cons
                 static_cast<float>(z + 1) * unit, base, asphalt);
         }
     }
-    box_sides(0.0F, 0.0F, 2048.0F, 136.0F * unit, 0.25F, base, 4U, asphalt);
-    box_sides(0.0F, 152.0F * unit, 2048.0F, 2048.0F, 0.25F, base, 1U, asphalt);
+    if (only == nullptr) {
+        box_sides(0.0F, 0.0F, 2048.0F, 136.0F * unit, 0.25F, base, 4U, asphalt);
+        box_sides(0.0F, 152.0F * unit, 2048.0F, 2048.0F, 0.25F, base, 1U, asphalt);
+    } else {
+        for (const auto [x, z] : *only) {
+            if (x < 0 || z < 0 || x > 511 || z > 511 || !open_ground(x, z)) continue;
+            top(static_cast<float>(x) * unit, static_cast<float>(z) * unit, static_cast<float>(x + 1) * unit,
+                static_cast<float>(z + 1) * unit, base, asphalt);
+        }
+    }
 
     // The game's own platform by the track, which tiles can replace.
     const auto curb_at = [&](std::int32_t x, std::int32_t z) { return (tile_at(x, z) >> 4U) == 1U; };
     const auto platform = [](std::int32_t x, std::int32_t z) { return x >= 490 && x < 498 && z >= 155 && z < 163; };
     constexpr float plate = 0.0625F * unit;
-    for (std::int32_t z = 1; z <= 510; ++z) {
-        for (std::int32_t x = 1; x <= 510; ++x) {
+    const auto add_tile = [&](std::int32_t x, std::int32_t z) {
+        {
             const auto tile = tile_at(x, z);
             const auto kind = tile >> 4U;
-            if (building_cells.contains(CityCornerStampMap::key(x, z))) continue;
+            if (building_cells.contains(CityCornerStampMap::key(x, z))) return;
             const auto x0 = static_cast<float>(x) * unit;
             const auto z0 = static_cast<float>(z) * unit;
             const auto x1 = x0 + unit;
             const auto z1 = z0 + unit;
             if (tile == 0U || kind == 0U || kind == 7U) {
-                if (!platform(x, z)) continue;
+                if (!platform(x, z)) return;
                 const auto concrete = material_of(0U);
                 top(x0, z0, x1, z1, base + plate, concrete);
                 box_sides(x0, z0, x1, z1, base, base + plate, (z == 155 ? 1U : 0U) | (x == 497 ? 2U : 0U) |
                     (z == 162 ? 4U : 0U) | (x == 490 ? 8U : 0U), concrete);
-                continue;
+                return;
             }
             const auto material = material_of(tile);
             if (kind == 1U) {
@@ -3353,6 +3361,11 @@ void append_alpha24_ground(BuildingRenderBuffer& buffer, const SbcMap& map, cons
                 box_sides(wx0, wz0, wx1, wz1, base, high, 15U, material);
             }
         }
+    };
+    if (only == nullptr) {
+        for (std::int32_t z = 1; z <= 510; ++z) for (std::int32_t x = 1; x <= 510; ++x) add_tile(x, z);
+    } else {
+        for (const auto [x, z] : *only) if (x >= 1 && z >= 1 && x <= 510 && z <= 510) add_tile(x, z);
     }
     sort_triangles_into_native_material_runs(buffer);
 }
@@ -5371,6 +5384,7 @@ MapScene build_map_scene(const SbcMap& map, const std::vector<const SbbBuilding*
         }
     }
     scene.city_tiles = build_city_tile_cells(graph, corner_stamps, auto_generated);
+    scene.alpha24_revision = map.alpha24_tiles.revision;
     const bool alpha24 = sbc_is_alpha24(map.version);
     std::unordered_set<std::uint64_t> alpha24_buildings;
     if (alpha24) {
@@ -5496,6 +5510,7 @@ MapScene build_map_scene(const SbcMap& map, const std::vector<const SbbBuilding*
         for (const auto value : {map.alpha24_tiles.revision, holes}) {
             scene.city_tile_fingerprint = (scene.city_tile_fingerprint ^ value) * 1099511628211ULL;
         }
+        scene.alpha24_buildings = std::move(alpha24_buildings);
     }
     for (const auto& tile : scene.city_tiles) {
         for (const auto value : {static_cast<std::uint64_t>(static_cast<std::uint32_t>(tile.x)),
@@ -5707,6 +5722,18 @@ std::vector<PortalRect> build_portal_wall_rects(const SblLayer& layer, PortalSid
     }
 
     return walls;
+}
+
+BuildingRenderBuffer build_alpha24_ground_cells(const SbcMap& map, const MapScene& scene,
+    const std::vector<std::array<std::int32_t, 2>>& cells) {
+    BuildingRenderBuffer buffer;
+    buffer.unit_size = scene.unit_size;
+    append_alpha24_ground(buffer, map, scene.city_tiles, scene.alpha24_buildings, &cells);
+    return buffer;
+}
+
+bool alpha24_building_cell(const MapScene& scene, std::int32_t x, std::int32_t z) {
+    return scene.alpha24_buildings.contains(CityCornerStampMap::key(x, z));
 }
 
 } // namespace pafta

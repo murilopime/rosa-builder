@@ -383,7 +383,15 @@ struct MapScene {
     std::vector<CityMapLabel> map_labels;
     MapBounds bounds{};
     GameWorldFit world_fit;
+    // Alpha 24: the ground this shows, and the cells buildings replace (by key).
+    std::uint64_t alpha24_revision{};
+    std::unordered_set<std::uint64_t> alpha24_buildings;
 };
+
+// Alpha 24's ground and tiles at a few cells (x, z), as the whole city's mesh has them.
+BuildingRenderBuffer build_alpha24_ground_cells(const SbcMap& map, const MapScene& scene,
+    const std::vector<std::array<std::int32_t, 2>>& cells);
+bool alpha24_building_cell(const MapScene& scene, std::int32_t x, std::int32_t z);
 
 enum class BuildblockPreviewRectKind {
     Bounds,
