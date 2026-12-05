@@ -526,7 +526,9 @@ bool select_building_cell_by_index(const SbbBuilding& building, EditorUi& ui, st
     std::size_t occupied_position = 0;
     for (std::size_t i = 0; i < building.cells.size(); ++i) {
         const auto& cell = building.cells[i];
-        if (!cell.occupied) {
+        // The same blocks as occupied_cell_indices: an empty cell that only holds a
+        // neighbour's wall is not one.
+        if (!sbb_cell_filled(building.version, cell)) {
             continue;
         }
         if (i == cell_index || cell.index == cell_index) {

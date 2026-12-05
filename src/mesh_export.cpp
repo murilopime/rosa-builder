@@ -7,6 +7,7 @@
 #include <cstdio>
 #include <cstring>
 #include <future>
+#include <optional>
 #include <stdexcept>
 #include <unordered_map>
 
@@ -78,8 +79,20 @@ struct PrimitiveData {
     }
 };
 
+// Alpha 24 makes some materials itself when it starts, with no picture file: roughly
+// their colours, for a material whose name has no texture.
+std::optional<std::array<std::uint8_t, 3>> alpha24_generated_rgb(const std::string& name) {
+    if (name == "concrete") return std::array<std::uint8_t, 3>{190, 190, 184};
+    if (name == "brick" || name == "cinder") return std::array<std::uint8_t, 3>{176, 176, 172};
+    if (name == "marble") return std::array<std::uint8_t, 3>{176, 184, 192};
+    if (name == "ceiling0") return std::array<std::uint8_t, 3>{132, 132, 132};
+    if (name == "carpet") return std::array<std::uint8_t, 3>{112, 104, 96};
+    return std::nullopt;
+}
+
 bool procedural_material_color(const std::string& name, double rgb[3]) {
-    const auto color = procedural_material_rgb(name);
+    auto color = procedural_material_rgb(name);
+    if (!color) color = alpha24_generated_rgb(name);
     if (!color) return false;
     for (std::size_t i = 0; i < color->size(); ++i) rgb[i] = (*color)[i] / 255.0;
     return true;
@@ -130,6 +143,10 @@ struct GltfExport {
     tinygltf::Model model;
     // The index and name of each material that may use a project texture.
     std::vector<std::pair<int, std::string>> textures;
+    // Each material's Alpha 24 wall colour (0 is none), and each texture written, so
+    // several materials share one picture.
+    std::vector<std::uint32_t> tints;
+    std::unordered_map<std::string, int> written;
     std::size_t next_texture{};
     // PNG encodes running off the GL thread, with their file names.
     std::vector<std::pair<std::future<bool>, std::string>> encodes;
@@ -148,15 +165,19 @@ GltfExportPtr build_gltf_export(
     // Collect material name -> triangles for that material. Material 0 with no name
     // still gets a default group, so geometry without textures is exported too.
     std::vector<std::string> material_order;
+    // Each material's texture name and wall colour (Alpha 24; 0 is none).
+    std::vector<std::pair<std::string, std::uint32_t>> material_source;
     std::unordered_map<std::string, std::size_t> material_index;
     std::vector<PrimitiveData> primitives;
 
-    auto bucket_for = [&](const std::string& mat_name) -> PrimitiveData& {
-        const auto key = mat_name.empty() ? std::string("_untextured") : mat_name;
+    auto bucket_for = [&](const std::string& mat_name, std::uint32_t tint) -> PrimitiveData& {
+        auto key = mat_name.empty() ? std::string("_untextured") : mat_name;
+        if (tint != 0U) key += "_colour" + std::to_string(tint - 1U);
         auto it = material_index.find(key);
         if (it == material_index.end()) {
             material_index.emplace(key, material_order.size());
             material_order.push_back(key);
+            material_source.emplace_back(mat_name.empty() ? std::string("_untextured") : mat_name, tint);
             primitives.emplace_back();
             return primitives.back();
         }
@@ -172,6 +193,11 @@ GltfExportPtr build_gltf_export(
             // Window and door panes are the city_window_surface triangles. Leave them
             // out completely when the option is off, so openings show as holes.
             if (tri.city_window_surface && !options.include_window_panes) {
+                continue;
+            }
+            // The shell the game draws only from far away: up close it shows the rooms
+            // instead, so with it the rooms could not be entered.
+            if (tri.far_only) {
                 continue;
             }
             for (const auto index : tri.indices) {
@@ -192,17 +218,33 @@ GltfExportPtr build_gltf_export(
             // a material slot in building_materials; terrain and tile buffers use
             // material_names.
             std::string mat_name;
+            std::uint32_t tint = 0U;
             if (tri.city_window_surface) {
                 mat_name = "__window";
+            } else if (group.alpha24_desert) {
+                mat_name = alpha24_desert_material;
             } else if (group.building_materials != nullptr) {
                 const auto slot = static_cast<std::size_t>(tri.material & 0xffU);
                 if (slot < group.building_materials->size()) {
                     mat_name = (*group.building_materials)[slot];
                 }
+                // An Alpha 24 wall colour: the same texture, as its own tinted material.
+                tint = tri.material >> alpha24_tint_shift;
             } else if (tri.material < buffer.material_names.size()) {
                 mat_name = buffer.material_names[tri.material];
             }
-            auto& prim = bucket_for(mat_name);
+            auto& prim = bucket_for(mat_name, tint);
+            if (group.alpha24_desert) {
+                // The game's picture, once over -4096 to 12288 on both axes.
+                const auto uv = [&](const RenderBufferVertex& v) {
+                    return std::pair{(v.position.x + 4096.0F) / 16384.0F, (v.position.z + 4096.0F) / 16384.0F};
+                };
+                for (const auto [p, v] : {std::pair{p0, &v0}, std::pair{p1, &v1}, std::pair{p2, &v2}}) {
+                    const auto [u, w] = uv(*v);
+                    prim.push_vertex(p, n, u, w);
+                }
+                continue;
+            }
             prim.push_vertex(p0, n, v0.u, v0.v);
             prim.push_vertex(p1, n, v1.u, v1.v);
             prim.push_vertex(p2, n, v2.u, v2.v);
@@ -302,12 +344,16 @@ GltfExportPtr build_gltf_export(
         material.pbrMetallicRoughness.roughnessFactor = 1.0;
         material.doubleSided = true;
 
-        const auto& mat_name = material_order[pi];
-        double proc_rgb[3];
-        if (procedural_material_color(mat_name, proc_rgb)) {
-            material.pbrMetallicRoughness.baseColorFactor = {proc_rgb[0], proc_rgb[1], proc_rgb[2], 1.0};
+        const auto& [mat_name, tint] = material_source[pi];
+        double proc_rgb[3]{1.0, 1.0, 1.0};
+        procedural_material_color(mat_name, proc_rgb);
+        if (tint != 0U) {
+            const auto colour = alpha24_tint_color(tint - 1U);
+            for (std::size_t c = 0; c < 3; ++c) proc_rgb[c] *= colour[c];
         }
+        material.pbrMetallicRoughness.baseColorFactor = {proc_rgb[0], proc_rgb[1], proc_rgb[2], 1.0};
         model.materials.push_back(material);
+        job->tints.push_back(tint);
         const int mat_idx = static_cast<int>(model.materials.size() - 1);
         if (mat_name != "_untextured") job->textures.emplace_back(mat_idx, mat_name);
 
@@ -346,6 +392,42 @@ std::size_t gltf_export_textures_done(const GltfExport& job) {
 bool write_next_gltf_texture(GltfExport& job, const EditorProject& project) {
     if (job.next_texture >= job.textures.size()) return false;
     const auto& [material_index, mat_name] = job.textures[job.next_texture++];
+    // A textured material keeps only its wall colour; the guessed colour was for no texture.
+    const auto textured = [&](int texture) {
+        auto& pbr = job.model.materials[static_cast<std::size_t>(material_index)].pbrMetallicRoughness;
+        pbr.baseColorTexture.index = texture;
+        const auto tint = job.tints[static_cast<std::size_t>(material_index)];
+        const auto colour = alpha24_tint_color(tint == 0U ? 0U : tint - 1U);
+        pbr.baseColorFactor = {colour[0], colour[1], colour[2], 1.0};
+    };
+    if (const auto done = job.written.find(mat_name); done != job.written.end()) {
+        textured(done->second);
+        return true;
+    }
+    const auto use_image = [&](const std::string& png_name) {
+        tinygltf::Image image;
+        image.uri = png_name;
+        job.model.images.push_back(image);
+        tinygltf::Texture gltf_tex;
+        gltf_tex.source = static_cast<int>(job.model.images.size() - 1);
+        job.model.textures.push_back(gltf_tex);
+        ++job.stats.texture_count;
+        job.written[mat_name] = static_cast<int>(job.model.textures.size() - 1);
+        textured(static_cast<int>(job.model.textures.size() - 1));
+    };
+    if (mat_name == alpha24_desert_material) {
+        // The game's own picture, copied as it is (it lies the right way up already).
+        for (const auto& folder : {project.root.parent_path(), project.root}) {
+            std::error_code error;
+            const auto source = folder / "texture" / "desert01.png";
+            if (!std::filesystem::is_regular_file(source, error)) continue;
+            const auto png_name = std::to_string(job.model.images.size()) + "_desert01.png";
+            std::filesystem::copy_file(source, job.path.parent_path() / png_name, std::filesystem::copy_options::overwrite_existing);
+            use_image(png_name);
+            break;
+        }
+        return true;
+    }
     const Texture2D* tex = app_internal::find_project_texture(project, mat_name);
     if (tex == nullptr || tex->id == 0U) return true;
     // build_gltf_export queues one readback per material name. The image number keeps
@@ -371,15 +453,7 @@ bool write_next_gltf_texture(GltfExport& job, const EditorProject& project) {
         throw;
     }
     job.encodes.emplace_back(std::move(encode), std::move(encode_name));
-    tinygltf::Image image;
-    image.uri = png_name;
-    job.model.images.push_back(image);
-    tinygltf::Texture gltf_tex;
-    gltf_tex.source = static_cast<int>(job.model.images.size() - 1);
-    job.model.textures.push_back(gltf_tex);
-    const auto gltf_tex_index = static_cast<int>(job.model.textures.size() - 1);
-    ++job.stats.texture_count;
-    job.model.materials[static_cast<std::size_t>(material_index)].pbrMetallicRoughness.baseColorTexture.index = gltf_tex_index;
+    use_image(png_name);
     return true;
 }
 
@@ -481,6 +555,7 @@ std::vector<ExportMeshGroup> city_export_groups(
         terrain.name = "terrain";
         terrain.buffer = &scene.terrain->mesh;
         terrain.world_offset = recenter;
+        terrain.alpha24_desert = scene.terrain->alpha24;
         groups.push_back(terrain);
     }
     if (options.include_roads) {

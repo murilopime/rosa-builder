@@ -45,7 +45,13 @@ struct ExportMeshGroup {
     // material list (slot & 0xff). When this is set, the exporter uses it; otherwise it
     // uses buffer.material_names (terrain and city tile buffers fill that in).
     const std::vector<std::string>* building_materials{};
+    // Alpha 24's landscape: one desert picture over the whole of it, as the game lays it.
+    bool alpha24_desert{false};
 };
+
+// The material name an Alpha 24 landscape exports with; its picture is the game's
+// texture/desert01.png.
+inline constexpr const char* alpha24_desert_material = "alpha24_desert";
 
 struct ExportStats {
     std::size_t vertex_count{};

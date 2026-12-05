@@ -8322,6 +8322,11 @@ int run_editor_app() {
             }
         }
 #ifndef __EMSCRIPTEN__
+        // Visual testing: exports the city once it is ready.
+        if (const char* to = screenshot_path ? std::getenv("PAFTA_SCREENSHOT_EXPORT") : nullptr; to && project && project->city) {
+            static int frames = 0;
+            if (++frames == 30) mesh_export_task = start_mesh_export(*project, ui, std::filesystem::path{to}, ExportOptions{}, status);
+        }
         if (project) service_mesh_export(mesh_export_task, *project, status);
 #endif
         // Where the export goes: the remembered folder plus the default name for this
