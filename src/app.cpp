@@ -4771,12 +4771,23 @@ float building_turn_angle(const EditorUi& ui, const Camera3D& camera, Vector2 mo
     return std::atan2(mouse.y - centre.y, mouse.x - centre.x) * RAD2DEG;
 }
 
+// The handle under the pointer. The ring lies flat through the red and blue arrows,
+// so an arrow wins over it.
+GizmoAxis pick_building_gizmo_handle(const EditorProject& project, const EditorUi& ui, const GizmoLayout& layout,
+    const Camera3D& camera, Vector2 mouse, Vector2 size) {
+    const auto arrow = pick_gizmo(layout, camera, mouse, size, false);
+    if (arrow == GizmoAxis::MoveX || arrow == GizmoAxis::MoveY || arrow == GizmoAxis::MoveZ) return arrow;
+    if (!building_selection_has_piece(project, ui)) return arrow;
+    const auto ring = pick_gizmo(layout, camera, mouse, size, true);
+    return ring == GizmoAxis::Rotate ? ring : arrow;
+}
+
 // Starts a gizmo drag when the press lands on an arrow, or on the ring when a piece
 // is selected. Returns whether it did.
 bool begin_building_move_drag(const EditorProject& project, EditorUi& ui, const Camera3D& camera, Vector2 mouse, Vector2 size) {
     const auto layout = building_move_gizmo_layout(project, ui, camera, size);
     if (!layout) return false;
-    const auto axis = pick_gizmo(*layout, camera, mouse, size, building_selection_has_piece(project, ui));
+    const auto axis = pick_building_gizmo_handle(project, ui, *layout, camera, mouse, size);
     if (axis == GizmoAxis::Rotate) {
         ui.building_move_axis = axis;
         ui.building_move_origin = layout->origin;
@@ -8041,7 +8052,8 @@ int run_editor_app() {
                         if (const auto layout = building_move_gizmo_layout(*project, ui, camera, last_viewport_size)) {
                             const bool ring = building_selection_has_piece(*project, ui);
                             const auto hovered = ui.building_move_axis != GizmoAxis::None ? ui.building_move_axis
-                                : is_viewport_hovered ? pick_gizmo(*layout, camera, viewport_mouse_pos, last_viewport_size, ring) : GizmoAxis::None;
+                                : is_viewport_hovered ? pick_building_gizmo_handle(*project, ui, *layout, camera, viewport_mouse_pos, last_viewport_size)
+                                : GizmoAxis::None;
                             draw_gizmo(*layout, hovered, ring);
                         }
                     }
