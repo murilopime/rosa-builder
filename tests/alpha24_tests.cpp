@@ -207,6 +207,7 @@ void test_walls() {
         const auto index = static_cast<std::size_t>(building_cell_at(b, x, 0, z) - b.cells.data());
         const auto occupied = occupied_cell_indices(b);
         ui.selected_building_cell = static_cast<std::size_t>(std::ranges::find(occupied, index) - occupied.begin());
+        ui.building_cell_picked = true;
         ui.building_selection.clear();
     };
     select(1, 0);
@@ -299,6 +300,7 @@ void test_walls() {
         require(std::ranges::all_of(textured.shorts | std::views::take(8), [](auto s) { return s == 0; }) &&
             std::ranges::all_of(textured.shorts | std::views::drop(8), [&](auto s) { return s == *tile; }), "the texture of a new block");
         use.selected_building_cell = 1;
+        use.building_cell_picked = true;
         set_selected_material(made, use, 1, 4, *tile);
         require(building_cell_at(m, 4, 0, 0)->shorts[1] == *tile && building_cell_at(m, 4, 0, 0)->shorts[5] == 0 && m.cells[0].shorts[1] == 0,
             "the material of one block");
@@ -309,6 +311,8 @@ void test_walls() {
             const auto outside = room.exterior_block();
             set_alpha24_add_kind(use.block_config, Alpha24Add::Piece);
             if (made.blocks.empty()) made.blocks.push_back({fs::path{"stairs.sbl"}, "stairs", SblBlockMesh{}, false, false});
+            made.blocks[0].data.faces = {{.material = 3}, {.material = 0}, {.material = 3}, {.material = 9}};
+            require(piece_material_slots(made, "STAIRS") == std::vector<std::uint32_t>{0, 3, 9}, "the parts of a piece");
             use.block_config.interior_piece_block = 0;
             require(alpha24_piece_goes_in(m, use.block_config, room), "a room takes a piece");
             require(fill_building_cell(made, use, {4, 0, 0}, status).has_value(), "piece in a room: " + status);
@@ -606,6 +610,13 @@ void test_folder(const fs::path& game) {
     std::string status;
     require(project.city && project.save_blocking_load_errors.empty(),
         "load errors: " + (project.save_blocking_load_errors.empty() ? "no city" : project.save_blocking_load_errors.front()));
+    for (const auto& block : project.blocks) {
+        if (const auto slots = piece_material_slots(project, block.name); slots.size() > 1U) {
+            std::cout << "piece " << block.name << " parts:";
+            for (const auto slot : slots) std::cout << ' ' << slot;
+            std::cout << '\n';
+        }
+    }
     for (std::size_t i = 0; i < project.buildings.size(); ++i) {
         require(rebuild_sbb_alpha24(project.buildings[i].data, project.building_bytes[i]) == project.building_bytes[i],
             "rebuilt building differs: " + project.buildings[i].name);

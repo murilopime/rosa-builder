@@ -5,6 +5,7 @@
 #include <rlImGui.h>
 
 #include <algorithm>
+#include <functional>
 #include <array>
 #include <cfloat>
 #include <cstdint>
@@ -254,6 +255,30 @@ std::optional<std::uint32_t> alpha24_color_row(const char* label, std::optional<
     return picked;
 }
 
+// "Material of each part": one row for each place the piece's faces use. `place`
+// says which of the 16 materials (0-7 outside, 8-15 inside) a face place reads, or
+// none when it is not set here; `show` gives that material, `set` changes it.
+void piece_part_rows(EditorProject& project, EditorUi& ui, const std::vector<std::string>& choices, const std::string& piece,
+    const std::function<std::optional<std::size_t>(std::uint32_t)>& place,
+    const std::function<std::size_t(std::size_t)>& show, const std::function<void(std::size_t, std::size_t)>& set) {
+    const auto slots = piece_material_slots(project, piece);
+    if (slots.size() < 2U) return;
+    if (!ImGui::TreeNodeEx(tr_label("Material of each part").c_str(), ImGuiTreeNodeFlags_DefaultOpen)) return;
+    ImGui::PushStyleColor(ImGuiCol_Text, ImGui::GetStyleColorVec4(ImGuiCol_TextDisabled));
+    ImGui::TextWrapped("%s", tr("Each part of this piece can have its own material."));
+    ImGui::PopStyleColor();
+    for (const auto slot : slots) {
+        const auto material = place(slot);
+        const auto label = std::string{tr("Part")} + " " + std::to_string(slot + 1U);
+        if (!material) {
+            ImGui::TextDisabled("%s: %s", label.c_str(), tr("from the room's outside"));
+            continue;
+        }
+        if (const auto index = material_button(project, ui, choices, label.c_str(), show(*material))) set(*material, *index);
+    }
+    ImGui::TreePop();
+}
+
 std::optional<std::size_t> material_grid(const EditorProject& project, const char* id, const std::vector<std::string>& materials,
     std::size_t selected, float height) {
     return asset_grid(id, materials.size(), selected, {.size = 40.0F, .height = height},
@@ -447,6 +472,21 @@ void draw_block_tool_panel(EditorProject& project, EditorUi& ui) {
         if (now == Alpha24Add::Piece) {
             const bool alone = cfg.exterior_piece;
             material_row("Piece material", alone ? cfg.exterior_textures : cfg.interior_textures, 0U, 7U);
+            const auto block = alone ? cfg.exterior_piece_block : cfg.interior_piece_block;
+            if (block < project.blocks.size()) {
+                // Inside, places 0-7 are the cell's inside materials and 8-15 its outside;
+                // in the open, a piece reads the outside materials.
+                piece_part_rows(project, ui, choices, project.blocks[block].name,
+                    [&](std::uint32_t slot) -> std::optional<std::size_t> {
+                        if (alone) return std::min(slot, 7U);
+                        if (slot < 8U) return 8U + slot;
+                        return std::nullopt;
+                    },
+                    [&](std::size_t material) { return material < 8U ? cfg.exterior_textures[material] : cfg.interior_textures[material - 8U]; },
+                    [&](std::size_t material, std::size_t index) {
+                        (material < 8U ? cfg.exterior_textures[material] : cfg.interior_textures[material - 8U]) = index;
+                    });
+            }
         } else if ((now == Alpha24Add::Room || now == Alpha24Add::Solid) && ImGui::TreeNode(tr_label("Look: materials of each part").c_str())) {
             material_row("Outside walls", cfg.exterior_textures, 1U, 4U);
             material_row("Roof", cfg.exterior_textures, 5U, 5U);
@@ -457,7 +497,7 @@ void draw_block_tool_panel(EditorProject& project, EditorUi& ui) {
             }
             ImGui::TreePop();
         }
-        if (!occupied.empty()) {
+        if (!occupied.empty() && ui.building_cell_picked) {
             if (ImGui::Button("Copy the selected block's look")) {
                 take_alpha24_look(cfg, building.cells[occupied[std::min(ui.selected_building_cell, occupied.size() - 1U)]], building.version);
             }
@@ -798,7 +838,12 @@ void draw_alpha24_building_inspector(EditorProject& project, EditorUi& ui, std::
     switch (ui.building_tool) {
         case BuildingTool::Select:
         case BuildingTool::Move:
-            if (!occupied.empty() && ImGui::CollapsingHeader("Selected block", ImGuiTreeNodeFlags_DefaultOpen)) {
+            if (!occupied.empty() && !ui.building_cell_picked) {
+                ImGui::PushStyleColor(ImGuiCol_Text, ImGui::GetStyleColorVec4(ImGuiCol_TextDisabled));
+                ImGui::TextWrapped("Nothing selected. Click a block; Shift+click or drag a box for more. Esc selects nothing.");
+                ImGui::PopStyleColor();
+            }
+            if (!occupied.empty() && ui.building_cell_picked && ImGui::CollapsingHeader("Selected block", ImGuiTreeNodeFlags_DefaultOpen)) {
                 auto& cell = building.cells[occupied[std::min(ui.selected_building_cell, occupied.size() - 1U)]];
                 ImGui::TextUnformatted(building_cell_label(building, cell).c_str());
                 ImGui::TextDisabled("Cell %u, %u on floor %u", cell.x, cell.z, cell.y);
@@ -842,8 +887,22 @@ void draw_alpha24_building_inspector(EditorProject& project, EditorUi& ui, std::
                     row("Floor material", 8U, 8U, 8U);
                     row("Ceiling", 13U, 13U, 13U);
                     row("Opening frame", 14U, 14U, 14U);
-                } else if ((cell.interior_block() & 0x80000000U) != 0U) {
-                    row("Piece material", 8U, 15U, 8U);
+                }
+                // A piece: all of it, then each part it has.
+                for (const auto word : {cell.interior_block(), cell.exterior_block()}) {
+                    if (room || (word & 0xe0000000U) != 0x80000000U) continue;
+                    const bool inside = word == cell.interior_block() && cell.interior_block() != 0U;
+                    const auto first = inside ? 8U : 0U;
+                    row("Piece material", first, first + 7U, first);
+                    const auto name = (word & 0x3ffU) < building.piece_names.size() ? building.piece_names[word & 0x3ffU] : std::string{};
+                    piece_part_rows(project, ui, choices, name,
+                        [&](std::uint32_t slot) -> std::optional<std::size_t> {
+                            if (!inside) return std::min(slot, 7U);
+                            return slot < 8U ? 8U + slot : slot - 8U;
+                        },
+                        [&](std::size_t material) { return static_cast<std::size_t>(cell.shorts[material]); },
+                        [&](std::size_t material, std::size_t index) { set_selected_material(project, ui, material, material, index); });
+                    break;
                 }
                 if (sbb_is_alpha24(building.version) && (shell || room)) {
                     std::optional<std::uint32_t> shown = building.version < 8U ? 0U : alpha24_word_color(cell.alpha24[1]).value_or(99U);
@@ -1099,7 +1158,7 @@ void draw_building_inspector(EditorProject& project, EditorUi& ui, std::string& 
     }
     // Run after the panel stops using `cell`: duplicating can grow building.cells.
     std::optional<std::uint32_t> duplicate_level, delete_level, raise_level, lower_level;
-    if (!occupied.empty()) {
+    if (!occupied.empty() && ui.building_cell_picked) {
         auto& cell = building.cells[occupied[std::min(ui.selected_building_cell, occupied.size() - 1U)]];
         if (ImGui::CollapsingHeader("Selected block", ImGuiTreeNodeFlags_DefaultOpen)) {
             ImGui::TextUnformatted(building_cell_label(building, cell).c_str());

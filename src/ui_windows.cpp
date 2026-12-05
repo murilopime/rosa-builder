@@ -1380,7 +1380,7 @@ void draw_buildblock_window(EditorProject& project, EditorUi& ui, std::string& s
         const auto& building = project.buildings[std::min(ui.selected_building, project.buildings.size() - 1U)].data;
         const auto occupied = occupied_cell_indices(building);
         const LoadedAsset<SblTemplate>* cell_block = nullptr;
-        if (!occupied.empty()) {
+        if (!occupied.empty() && ui.building_cell_picked) {
             const auto& cell = building.cells[occupied[std::min(ui.selected_building_cell, occupied.size() - 1U)]];
             cell_block = buildblock_for_cell(project, building, cell);
         }

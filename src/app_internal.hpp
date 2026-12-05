@@ -1957,6 +1957,9 @@ void set_selected_color(EditorProject& project, EditorUi& ui, std::uint32_t colo
 // Alpha 24 Add, with a piece for inside: a click on a room (or a cell with a piece
 // inside) puts the piece in it, and the room keeps its walls and materials.
 bool alpha24_piece_goes_in(const SbbBuilding& building, const BlockToolConfig& config, const SbbCell& cell);
+// The material places (0-15) the faces of a piece use, each once, in order. A face
+// names a place, not a texture: the block it stands in gives the texture.
+std::vector<std::uint32_t> piece_material_slots(const EditorProject& project, std::string_view piece);
 // Turns the pieces in the selected blocks a quarter turn per step (3 is back one).
 // Returns how many turned.
 std::size_t turn_selected_pieces(EditorProject& project, EditorUi& ui, std::uint32_t turns);

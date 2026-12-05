@@ -1500,7 +1500,8 @@ std::vector<std::size_t> selected_building_cells(const EditorProject& project, c
     const auto& building = project.buildings[std::min(ui.selected_building, project.buildings.size() - 1U)].data;
     const auto occupied = occupied_cell_indices(building);
     std::vector<std::size_t> cells;
-    if (!occupied.empty()) cells.push_back(occupied[std::min(ui.selected_building_cell, occupied.size() - 1U)]);
+    // Nothing is selected until a block is picked, and after Esc.
+    if (!occupied.empty() && ui.building_cell_picked) cells.push_back(occupied[std::min(ui.selected_building_cell, occupied.size() - 1U)]);
     for (const auto index : ui.building_selection) {
         if (index < building.cells.size() && sbb_cell_filled(building.version, building.cells[index]) && std::ranges::find(cells, index) == cells.end()) {
             cells.push_back(index);
@@ -1643,6 +1644,7 @@ void fix_building_edge(EditorProject& project, EditorUi& ui, std::string& status
     }
     if (edge.empty()) return;
     ui.selected_building_cell = edge.front();
+    ui.building_cell_picked = true;
     ui.building_selection.clear();
     for (std::size_t i = 1; i < edge.size(); ++i) ui.building_selection.push_back(occupied[edge[i]]);
     ui.building_tool = BuildingTool::Select;
@@ -1699,6 +1701,16 @@ std::size_t turn_selected_pieces(EditorProject& project, EditorUi& ui, std::uint
     }
     if (turned > 0U) mark_building_changed(project, ui);
     return turned;
+}
+
+std::vector<std::uint32_t> piece_material_slots(const EditorProject& project, std::string_view piece) {
+    std::vector<std::uint32_t> slots;
+    const auto block = std::ranges::find_if(project.blocks, [&](const auto& asset) { return lower_name(asset.name) == lower_name(piece); });
+    if (block == project.blocks.end()) return slots;
+    for (const auto& face : block->data.faces) slots.push_back(std::min(face.material & 0xffffU, 15U));
+    std::ranges::sort(slots);
+    slots.erase(std::unique(slots.begin(), slots.end()), slots.end());
+    return slots;
 }
 
 bool alpha24_piece_goes_in(const SbbBuilding& building, const BlockToolConfig& config, const SbbCell& cell) {
@@ -1882,6 +1894,7 @@ void delete_building_floor(EditorProject& project, EditorUi& ui, std::uint32_t l
     }
     ui.building_selection.clear();
     ui.selected_building_cell = 0;
+    ui.building_cell_picked = false;
     ui.building_view_floor = std::max(0, std::min(ui.building_view_floor, static_cast<int>(level) - (level > 0U ? 1 : 0)));
     mark_building_changed(project, ui);
     status = "deleted floor " + std::to_string(level);
@@ -5439,6 +5452,12 @@ void handle_editor_hotkeys(
         if (ui.building_tool == BuildingTool::PlaceBlock && action_pressed(ui, EditorAction::RotateSelection)) {
             ui.block_config.rotation = (ui.block_config.rotation + (shift ? 3U : 1U)) & 3U;
         }
+        // Esc: nothing selected.
+        if ((ui.building_tool == BuildingTool::Select || ui.building_tool == BuildingTool::Move) && IsKeyPressed(KEY_ESCAPE) &&
+            !ui.building_box_active && !ui.brush_box_start) {
+            ui.building_cell_picked = false;
+            ui.building_selection.clear();
+        }
         // Select: R turns the selected pieces.
         if ((ui.building_tool == BuildingTool::Select || ui.building_tool == BuildingTool::Move) && action_pressed(ui, EditorAction::RotateSelection)) {
             if (turn_selected_pieces(project, ui, shift ? 3U : 1U) == 0U) status = "Only pieces turn. Select a piece first.";
@@ -5627,7 +5646,7 @@ void draw_viewport_context_menu(EditorProject& project, EditorUi& ui, Camera3D& 
     } else if (ui.tab == EditorTab::Buildings && !project.buildings.empty()) {
         auto& building = project.buildings[std::min(ui.selected_building, project.buildings.size() - 1U)].data;
         const auto occupied = occupied_cell_indices(building);
-        if (!occupied.empty()) {
+        if (!occupied.empty() && ui.building_cell_picked) {
             auto& cell = building.cells[occupied[std::min(ui.selected_building_cell, occupied.size() - 1U)]];
             ImGui::TextDisabled("Block %u, %u, %u", cell.x, cell.y, cell.z);
             if (cell.interior_block() == 0xffffU) {
@@ -6709,7 +6728,7 @@ int run_editor_app() {
                     } else if (ui.tab == EditorTab::Buildings && !project->buildings.empty()) {
                         ui.selected_building = std::min(ui.selected_building, project->buildings.size() - 1U);
                         const auto occupied = occupied_cell_indices(project->buildings[ui.selected_building].data);
-                        const auto* selected = occupied.empty()
+                        const auto* selected = occupied.empty() || !ui.building_cell_picked
                             ? nullptr
                             : &project->buildings[ui.selected_building].data.cells[occupied[std::min(ui.selected_building_cell, occupied.size() - 1U)]];
                         if (ui.selected_building < project->buildings.size()) {
@@ -6962,10 +6981,10 @@ int run_editor_app() {
             } else if (project && ui.tab == EditorTab::Buildings && !project->buildings.empty()) {
                 auto& building = project->buildings[std::min(ui.selected_building, project->buildings.size() - 1U)].data;
                 const auto occupied = occupied_cell_indices(building);
-                if (!occupied.empty()) {
+                if (!occupied.empty() && (ui.building_cell_picked || !ui.building_selection.empty())) {
                     const auto& sel_cell = building.cells[occupied[std::min(ui.selected_building_cell, occupied.size() - 1U)]];
                     composite_outline([&] {
-                        draw_building_cell_mask(project->building_floor_preview_render_buffer, building, sel_cell);
+                        if (ui.building_cell_picked) draw_building_cell_mask(project->building_floor_preview_render_buffer, building, sel_cell);
                         for (const auto index : ui.building_selection) {
                             if (index < building.cells.size() && building.cells[index].occupied) {
                                 draw_building_cell_mask(project->building_floor_preview_render_buffer, building, building.cells[index]);
@@ -7128,6 +7147,11 @@ int run_editor_app() {
                     auto keep = adding ? selected_building_cells(*project, ui) : std::vector<std::size_t>{};
                     const bool hit = select_building_cell_from_viewport(*project, ui, camera, viewport_mouse_pos, last_viewport_size, pick_floor, status);
                     ui.building_selection = std::move(keep);
+                    // A click on nothing selects nothing.
+                    if (!hit && !adding) {
+                        ui.building_cell_picked = false;
+                        ui.building_selection.clear();
+                    }
                     if (adding && hit && ui.building_selection.size() > 1U) {
                         const auto clicked = selected_building_cells(*project, ui).front();
                         if (std::erase(ui.building_selection, clicked) > 0U) {
