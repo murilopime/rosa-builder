@@ -1594,10 +1594,68 @@ void set_alpha24_moved_walls(SbbBuilding& building, const Alpha24MovingWalls& wa
 }
 } // namespace
 
+namespace {
+// A piece inside a room: the cell has the building's outside and a piece inside.
+bool alpha24_piece_in_room(const SbbCell& cell) {
+    return cell.exterior_block() != 0U && (cell.exterior_block() & 0xe0000000U) != 0x80000000U &&
+        (cell.interior_block() & 0xe0000000U) == 0x80000000U;
+}
+
+// Moves pieces that stand in rooms into the rooms beside them: each swaps its inside
+// (piece and inside materials) with the room's, and the outsides stay. Returns the
+// cells the pieces went to, or nothing when one of them has no room to go to.
+std::optional<std::vector<std::size_t>> move_alpha24_pieces_in_rooms(SbbBuilding& building, std::vector<std::size_t> cells,
+    std::array<std::int32_t, 3> delta) {
+    if (!sbb_is_alpha24(building.version)) return std::nullopt;
+    if (!std::ranges::all_of(cells, [&](std::size_t i) { return alpha24_piece_in_room(building.cells[i]); })) return std::nullopt;
+    // The one furthest along the move goes first, so the ones behind find rooms.
+    const auto along = [&](std::size_t i) {
+        const auto& cell = building.cells[i];
+        return std::int64_t{cell.x} * delta[0] + std::int64_t{cell.y} * delta[1] + std::int64_t{cell.z} * delta[2];
+    };
+    std::ranges::sort(cells, [&](std::size_t a, std::size_t b) { return along(a) > along(b); });
+    const auto target_of = [&](std::size_t i) -> SbbCell* {
+        const auto& cell = building.cells[i];
+        const auto x = std::int64_t{cell.x} + delta[0], y = std::int64_t{cell.y} + delta[1], z = std::int64_t{cell.z} + delta[2];
+        if (x < 0 || y < 0 || z < 0) return nullptr;
+        return building_cell_at(building, static_cast<std::uint32_t>(x), static_cast<std::uint32_t>(y), static_cast<std::uint32_t>(z));
+    };
+    // Every piece needs a room in front of it, or a selected piece that will leave.
+    for (const auto i : cells) {
+        const auto* target = target_of(i);
+        if (target == nullptr) return std::nullopt;
+        const bool leaving = std::ranges::find(cells, static_cast<std::size_t>(target - building.cells.data())) != cells.end();
+        if (!leaving && !(target->exterior_block() != 0U && target->interior_block() == 0xffffU)) return std::nullopt;
+    }
+    std::vector<std::size_t> moved;
+    for (const auto i : cells) {
+        auto& from = building.cells[i];
+        auto& to = *target_of(i);
+        std::swap(from.interior_block(), to.interior_block());
+        for (std::size_t slot = 8; slot < from.shorts.size(); ++slot) std::swap(from.shorts[slot], to.shorts[slot]);
+        refresh_sbb_cell_payloads(from);
+        refresh_sbb_cell_payloads(to);
+        moved.push_back(static_cast<std::size_t>(&to - building.cells.data()));
+    }
+    return moved;
+}
+}
+
 void move_selected_building_cells(EditorProject& project, EditorUi& ui, std::array<std::int32_t, 3> delta, std::string& status) {
     auto& building = project.buildings[ui.selected_building].data;
     const auto cells = selected_building_cells(project, ui);
     if (cells.empty()) return;
+    if (const auto moved = move_alpha24_pieces_in_rooms(building, cells, delta)) {
+        const auto occupied = occupied_cell_indices(building);
+        if (const auto found = std::ranges::find(occupied, moved->back()); found != occupied.end()) {
+            ui.selected_building_cell = static_cast<std::size_t>(found - occupied.begin());
+            ui.building_cell_picked = true;
+        }
+        ui.building_selection.assign(moved->begin(), moved->end() - 1);
+        mark_building_changed(project, ui);
+        status = "piece moved to the next room";
+        return;
+    }
     if (sbb_is_alpha24(building.version) && std::ranges::any_of(cells, [&](std::size_t i) {
             const auto& cell = building.cells[i];
             return std::int64_t{cell.x} + delta[0] < 0 || std::int64_t{cell.y} + delta[1] < 0 || std::int64_t{cell.z} + delta[2] < 0;

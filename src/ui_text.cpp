@@ -492,6 +492,7 @@ constexpr std::pair<std::string_view, const char*> kPortuguese[] = {
     {"Part", "Parte"},
     {"from the room's outside", "vem da parte de fora da sala"},
     {"Nothing selected. Click a block; Shift+click or drag a box for more. Esc selects nothing.", "Nada selecionado. Clique num bloco; Shift+clique ou arraste uma caixa para mais. Esc tira a seleção."},
+    {"piece moved to the next room", "peça movida para a sala ao lado"},
     {"Change walls and doors", "Mudar paredes e portas"},
     {"The Walls tool: put a door, a window, or nothing on one wall.", "A ferramenta Paredes: põe porta, janela ou nada em uma parede."},
     {"Green: it fits. Red: the place is taken. Drag to add several; the lock keeps you on one floor.", "Verde: cabe. Vermelho: lugar ocupado. Arraste para pôr vários; o cadeado prende em um andar."},

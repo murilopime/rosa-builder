@@ -322,6 +322,28 @@ void test_walls() {
             room.interior_block() = 0xffffU;
             set_alpha24_add_kind(use.block_config, Alpha24Add::Room);
         }
+        // A piece in a room moves to the room beside it; the outsides stay.
+        {
+            auto* next = building_cell_at(m, 5, 0, 0);
+            if (next == nullptr || next->interior_block() != 0xffffU) {
+                set_alpha24_add_kind(use.block_config, Alpha24Add::Room);
+                require(fill_building_cell(made, use, {5, 0, 0}, status).has_value(), "a room beside: " + status);
+            }
+            auto& from = *building_cell_at(m, 4, 0, 0);
+            const auto piece = 0x80000000U | 2U << 24U;
+            from.interior_block() = piece;
+            const auto outside = from.exterior_block();
+            const auto occupied = occupied_cell_indices(m);
+            use.selected_building_cell = static_cast<std::size_t>(std::ranges::find(occupied, from.index) - occupied.begin());
+            use.building_cell_picked = true;
+            use.building_selection.clear();
+            move_selected_building_cells(made, use, {1, 0, 0}, status);
+            require(building_cell_at(m, 5, 0, 0)->interior_block() == piece && building_cell_at(m, 4, 0, 0)->interior_block() == 0xffffU &&
+                building_cell_at(m, 4, 0, 0)->exterior_block() == outside, "move a piece to the next room: " + status);
+            require(selected_building_cells(made, use) == std::vector<std::size_t>{building_cell_at(m, 5, 0, 0)->index}, "the moved piece stays selected");
+            building_cell_at(m, 5, 0, 0)->interior_block() = 0xffffU;
+            use.selected_building_cell = 1;
+        }
         // A placed piece turns; a room does not.
         require(turn_selected_pieces(made, use, 1U) == 0U, "a room turned");
         auto& placed = *building_cell_at(m, 4, 0, 0);
