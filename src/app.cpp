@@ -5458,7 +5458,9 @@ void handle_editor_hotkeys(
             ui.block_config.rotation = (ui.block_config.rotation + (shift ? 3U : 1U)) & 3U;
         }
         // Esc: nothing selected.
+        // Esc: nothing selected; with nothing selected, back to the Select tool.
         if (IsKeyPressed(KEY_ESCAPE) && !ui.building_box_active && !ui.brush_box_start && !ui.paint_box_active) {
+            if (!ui.building_cell_picked && ui.building_selection.empty()) ui.building_tool = BuildingTool::Select;
             ui.building_cell_picked = false;
             ui.building_selection.clear();
         }
@@ -6798,7 +6800,8 @@ int run_editor_app() {
                                 }
                             }
                             // Add Block's outline: the cells the next click (or the box) fills.
-                            if (ui.building_tool == BuildingTool::PlaceBlock && is_viewport_hovered && !IsCursorHidden()) {
+                            if (ui.building_placed_at && Vector2Distance(*ui.building_placed_at, viewport_mouse_pos) > 3.0F) ui.building_placed_at.reset();
+                            if (ui.building_tool == BuildingTool::PlaceBlock && is_viewport_hovered && !IsCursorHidden() && !ui.building_placed_at) {
                                 const auto ray = get_viewport_mouse_ray(camera, viewport_mouse_pos, last_viewport_size);
                                 const Vec3 ro{ray.position.x, ray.position.y, ray.position.z};
                                 const Vec3 rd{ray.direction.x, ray.direction.y, ray.direction.z};
@@ -6997,7 +7000,8 @@ int run_editor_app() {
                     }, select_tint);
                 }
                 // Paint highlights the face it will paint instead of the whole block.
-                if (ui.building_tool != BuildingTool::PaintTexture &&
+                // Add shows where the next block goes instead.
+                if (ui.building_tool != BuildingTool::PaintTexture && ui.building_tool != BuildingTool::PlaceBlock &&
                     ui.building_hover_cell.has_value() && *ui.building_hover_cell < building.cells.size() &&
                     (occupied.empty() || building.cells[*ui.building_hover_cell].index != building.cells[occupied[std::min(ui.selected_building_cell, occupied.size() - 1U)]].index)) {
                     const auto& hov = building.cells[*ui.building_hover_cell];
@@ -7196,6 +7200,7 @@ int run_editor_app() {
                                 ui.brush_box_start = grid_point(target->cell);
                             } else {
                                 stamp_building_cells(*project, ui, brush_stamp_cells(ui.place_brush, target->cell, ui.brush_radius), status);
+                                ui.building_placed_at = viewport_mouse_pos;
                             }
                             ui.drag_stamp_cell = grid_point(target->cell);
                         }

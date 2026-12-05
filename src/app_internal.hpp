@@ -1268,6 +1268,8 @@ struct EditorUi {
     std::size_t selected_building_cell{};
     // Whether a block was picked in the Building view (F then frames it, not the whole building).
     bool building_cell_picked{};
+    // Where the pointer was when Add last placed: its marks stay hidden until it moves.
+    std::optional<Vector2> building_placed_at;
     // Hover in the building view: the index of the cell under the cursor this frame
     // (for the outline), worked out every frame; nullopt when there is none.
     std::optional<std::size_t> building_hover_cell;
