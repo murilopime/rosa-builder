@@ -222,6 +222,38 @@ std::optional<std::size_t> material_button(EditorProject& project, EditorUi& ui,
     return picked;
 }
 
+// The game's wall colours, as swatches; returns the one clicked. `current` is none
+// when the blocks have several.
+std::optional<std::uint32_t> alpha24_color_row(const char* label, std::optional<std::uint32_t> current) {
+    static constexpr std::pair<std::uint32_t, const char*> colours[] = {{0U, "No colour"}, {1U, "Brown"}, {2U, "Dark"},
+        {4U, "Gold"}, {5U, "Blue"}, {6U, "Grey"}, {7U, "Red"}, {8U, "Light"}};
+    std::optional<std::uint32_t> picked;
+    ImGui::PushID(label);
+    ImGui::AlignTextToFramePadding();
+    const auto name = std::ranges::find(colours, current.value_or(99U), &std::pair<std::uint32_t, const char*>::first);
+    ImGui::TextUnformatted((std::string{tr(label)} + ": " + (name != std::end(colours) ? tr(name->second) : current ? "?" : tr("several"))).c_str());
+    const float size = ImGui::GetFrameHeight() * 1.2F;
+    for (const auto& [colour, colour_name] : colours) {
+        if (colour != 0U) ImGui::SameLine();
+        const auto rgb = alpha24_tint_color(colour);
+        const bool chosen = current == colour;
+        ImGui::PushID(static_cast<int>(colour));
+        if (chosen) {
+            ImGui::PushStyleVar(ImGuiStyleVar_FrameBorderSize, 3.0F);
+            ImGui::PushStyleColor(ImGuiCol_Border, ImGui::GetStyleColorVec4(ImGuiCol_CheckMark));
+        }
+        if (::ImGui::ColorButton("##colour", ImVec4(rgb[0], rgb[1], rgb[2], 1.0F), ImGuiColorEditFlags_NoTooltip, ImVec2(size, size))) picked = colour;
+        if (chosen) {
+            ImGui::PopStyleColor();
+            ImGui::PopStyleVar();
+        }
+        if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", tr(colour_name));
+        ImGui::PopID();
+    }
+    ImGui::PopID();
+    return picked;
+}
+
 std::optional<std::size_t> material_grid(const EditorProject& project, const char* id, const std::vector<std::string>& materials,
     std::size_t selected, float height) {
     return asset_grid(id, materials.size(), selected, {.size = 40.0F, .height = height},
@@ -308,7 +340,7 @@ void draw_block_tool_panel(EditorProject& project, EditorUi& ui) {
             const auto room = std::ranges::find_if(building.cells, [](const SbbCell& cell) {
                 return cell.exterior_block() == 0x40000000U && cell.interior_block() == 0xffffU;
             });
-            if (room != building.cells.end()) take_alpha24_look(cfg, *room);
+            if (room != building.cells.end()) take_alpha24_look(cfg, *room, building.version);
         }
         const auto kind = alpha24_add_kind(cfg);
         if (ImGui::RadioButton("Room", kind == Alpha24Add::Room)) set_alpha24_add_kind(cfg, Alpha24Add::Room);
@@ -403,6 +435,10 @@ void draw_block_tool_panel(EditorProject& project, EditorUi& ui) {
                     set_alpha24_add_material(cfg, ui.alpha24_texture_part, *index);
                 }
             }
+            if (const auto colour = alpha24_color_row("Colour of the walls", alpha24_word_color(cfg.alpha24_color))) {
+                cfg.alpha24_color = alpha24_color_word(*colour);
+            }
+            if (ImGui::IsItemHovered()) ImGui::SetTooltip("The game tints the walls with one of its colours.");
         }
         if (now == Alpha24Add::Piece) {
             const bool alone = cfg.exterior_piece;
@@ -419,7 +455,7 @@ void draw_block_tool_panel(EditorProject& project, EditorUi& ui) {
         }
         if (!occupied.empty()) {
             if (ImGui::Button("Copy the selected block's look")) {
-                take_alpha24_look(cfg, building.cells[occupied[std::min(ui.selected_building_cell, occupied.size() - 1U)]]);
+                take_alpha24_look(cfg, building.cells[occupied[std::min(ui.selected_building_cell, occupied.size() - 1U)]], building.version);
             }
             if (ImGui::IsItemHovered()) ImGui::SetTooltip("Its materials, colors, and kind of openings. Pick a block with Select first.");
         }
@@ -790,6 +826,15 @@ void draw_alpha24_building_inspector(EditorProject& project, EditorUi& ui, std::
                     row("Opening frame", 14U, 14U, 14U);
                 } else if ((cell.interior_block() & 0x80000000U) != 0U) {
                     row("Piece material", 8U, 15U, 8U);
+                }
+                if (sbb_is_alpha24(building.version) && (shell || room)) {
+                    std::optional<std::uint32_t> shown = building.version < 8U ? 0U : alpha24_word_color(cell.alpha24[1]).value_or(99U);
+                    for (const auto index : selected_building_cells(project, ui)) {
+                        const auto other = building.version < 8U ? 0U : alpha24_word_color(building.cells[index].alpha24[1]).value_or(99U);
+                        if (other != shown) shown.reset();
+                    }
+                    if (shown == 99U) shown.reset();
+                    if (const auto colour = alpha24_color_row("Colour of the walls", shown)) set_selected_color(project, ui, *colour);
                 }
             }
             break;

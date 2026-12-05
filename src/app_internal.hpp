@@ -1940,7 +1940,15 @@ enum class Alpha24Add { Room, Solid, Piece, Custom };
 Alpha24Add alpha24_add_kind(const BlockToolConfig& config);
 void set_alpha24_add_kind(BlockToolConfig& config, Alpha24Add kind);
 // Makes the blocks to place look like `cell`.
-void take_alpha24_look(BlockToolConfig& config, const SbbCell& cell);
+void take_alpha24_look(BlockToolConfig& config, const SbbCell& cell, std::uint32_t version);
+// Alpha 24 colours (alpha24_tint_color): the word giving all four walls `colour`, and
+// the colour of a word whose four walls have one (none when they differ).
+std::uint32_t alpha24_color_word(std::uint32_t colour);
+std::optional<std::uint32_t> alpha24_word_color(std::uint32_t word);
+// Colours count from version 8 on: an older building becomes version 8, with no colours.
+void allow_alpha24_colors(SbbBuilding& building);
+// Gives the selected blocks one colour on all their walls.
+void set_selected_color(EditorProject& project, EditorUi& ui, std::uint32_t colour);
 bool alpha24_building_tool_active(const EditorUi& ui, const Alpha24BuildingTool& entry);
 void pick_alpha24_building_tool(EditorUi& ui, const Alpha24BuildingTool& entry);
 // The open building is an Alpha 24 one, in an Alpha 24 city.

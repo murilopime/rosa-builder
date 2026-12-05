@@ -331,7 +331,7 @@ void test_walls() {
         from.alpha24[1] = 0x445;
         EditorUi other;
         set_alpha24_add_kind(other.block_config, Alpha24Add::Room);
-        take_alpha24_look(other.block_config, from);
+        take_alpha24_look(other.block_config, from, 10U);
         require(fill_building_cell(copy, other, {4, 0, 4}, status).has_value(), "place a look: " + status);
         const auto& made = *building_cell_at(c, 4, 0, 4);
         require(made.shorts[3] == 1 && made.shorts[1] == 0 && made.alpha24[1] == 0x445 && made.interior_block() == 0xffffU, "look of a block");
@@ -735,6 +735,14 @@ void test_tint() {
     require(alpha24_wall_tint(cell, 10, 0) == 0U && alpha24_wall_tint(cell, 10, 5) == 0U && alpha24_wall_tint(cell, 10, 8) == 0U, "floors and roofs are not tinted");
     require(alpha24_wall_tint(cell, 6, 1) == 0U, "no colour before version 8");
     require(alpha24_tint_color(4)[0] == 0.75F && alpha24_tint_color(0)[1] == 1.0F, "the colours");
+    require(alpha24_color_word(4) == 0x111100U && alpha24_color_word(7) == 0x1dddc0U && alpha24_color_word(0) == 0U, "colour words");
+    require(alpha24_word_color(0x111100U) == 4U && !alpha24_word_color(0x1dd100U) && !alpha24_word_color(0xffffffU), "the colour of a word");
+    SbbBuilding old{};
+    old.version = 6;
+    old.cells.resize(2);
+    old.cells[0].alpha24[1] = 0xffffffU;
+    allow_alpha24_colors(old);
+    require(old.version == 8U && old.cells[0].alpha24[1] == 0U, "an old building takes colours");
 }
 
 // "Test in game" makes a copy with the map as edited, and changes nothing else.

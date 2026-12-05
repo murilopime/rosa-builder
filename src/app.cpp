@@ -1283,7 +1283,10 @@ void apply_block_config(SbbCell& cell, const BlockToolConfig& config, SbbBuildin
     if (config.exterior) {
         cell.exterior_block() = word(config.exterior_piece, config.exterior_piece_block, kSolidExteriorBlock);
         for (std::size_t slot = 0; slot < 8; ++slot) cell.shorts[slot] = material(config.exterior_textures[slot]);
-        if (sbb_is_alpha24(building.version)) cell.alpha24[1] = config.alpha24_color;
+        if (sbb_is_alpha24(building.version)) {
+            if (config.alpha24_color != 0U) allow_alpha24_colors(building);
+            cell.alpha24[1] = config.alpha24_color;
+        }
         // A solid block written over a room has no inside.
         if (sbb_is_alpha24(building.version) && !config.interior) cell.interior_block() = 0U;
     }
@@ -1646,13 +1649,39 @@ void set_alpha24_add_kind(BlockToolConfig& config, Alpha24Add kind) {
     config.interior_piece = kind == Alpha24Add::Piece;
 }
 
-void take_alpha24_look(BlockToolConfig& config, const SbbCell& cell) {
+std::uint32_t alpha24_color_word(std::uint32_t colour) {
+    return colour * 0x111100U >> 4U << 2U;
+}
+
+std::optional<std::uint32_t> alpha24_word_color(std::uint32_t word) {
+    const auto colour = (word >> 6U) & 0xfU;
+    if (word != alpha24_color_word(colour)) return std::nullopt;
+    return colour;
+}
+
+void allow_alpha24_colors(SbbBuilding& building) {
+    if (!sbb_is_alpha24(building.version) || building.version >= 8U) return;
+    for (auto& cell : building.cells) cell.alpha24[1] = 0U;
+    building.version = 8U;
+}
+
+void set_selected_color(EditorProject& project, EditorUi& ui, std::uint32_t colour) {
+    auto& building = project.buildings[ui.selected_building].data;
+    if (colour != 0U) allow_alpha24_colors(building);
+    for (const auto index : selected_building_cells(project, ui)) {
+        auto& cell = building.cells[index];
+        if (cell.exterior_block() != 0U || cell.interior_block() != 0U) cell.alpha24[1] = alpha24_color_word(colour);
+    }
+    mark_building_changed(project, ui);
+}
+
+void take_alpha24_look(BlockToolConfig& config, const SbbCell& cell, std::uint32_t version) {
     for (std::size_t slot = 0; slot < 8; ++slot) {
         if (cell.shorts[slot] != 0xffffU) config.exterior_textures[slot] = cell.shorts[slot];
         if (cell.shorts[8 + slot] != 0xffffU) config.interior_textures[slot] = cell.shorts[8 + slot];
     }
     config.buildblock_index = std::min<std::size_t>(cell.cell_type(), 3U);
-    config.alpha24_color = cell.alpha24[1];
+    config.alpha24_color = version < 8U ? 0U : cell.alpha24[1];
 }
 
 bool alpha24_building_tool_active(const EditorUi& ui, const Alpha24BuildingTool& entry) {
