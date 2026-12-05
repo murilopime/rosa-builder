@@ -1163,6 +1163,9 @@ struct EditorUi {
     // The Paint tool writes a wall side code (0 open, 1 wall, 3.. buildblock layer)
     // instead of a texture.
     bool paint_side_code{false};
+    // Paint, Alpha 24: true paints a wall's colour instead of its material.
+    bool paint_colour{false};
+    std::uint32_t paint_colour_index{4};
     std::uint32_t paint_code{1};
     // Click and hold to keep placing: the last grid cell a held drag placed in, so
     // dragging across cells places quickly without placing in the same cell every
@@ -1635,6 +1638,8 @@ void draw_building_item_set_guides(const EditorProject& project, const SbbBuildi
 std::optional<std::pair<std::size_t, float>> pick_building_item_set(
     const EditorProject& project, const SbbBuilding& building, std::optional<std::uint32_t> floor, Ray ray);
 void draw_city_building_mask(GpuBuildingRenderModel& model, const SbcBuilding& placement);
+// The building about to be placed, drawn as it will stand.
+void draw_city_building_ghost(GpuBuildingRenderModel& model, const SbcBuilding& placement);
 void draw_outline_from_mask(RenderTexture2D& mask, Vector2 viewport_size, Color tint);
 void draw_city_road_mask(const EditorProject& project, const MapScene& scene, std::size_t street_index);
 // Outline masks from real geometry: a building cell's faces in the edit view's mesh,
@@ -1949,6 +1954,15 @@ std::optional<std::uint32_t> alpha24_word_color(std::uint32_t word);
 void allow_alpha24_colors(SbbBuilding& building);
 // Gives the selected blocks one colour on all their walls.
 void set_selected_color(EditorProject& project, EditorUi& ui, std::uint32_t colour);
+// Alpha 24 Add, with a piece for inside: a click on a room (or a cell with a piece
+// inside) puts the piece in it, and the room keeps its walls and materials.
+bool alpha24_piece_goes_in(const SbbBuilding& building, const BlockToolConfig& config, const SbbCell& cell);
+// Turns the pieces in the selected blocks a quarter turn per step (3 is back one).
+// Returns how many turned.
+std::size_t turn_selected_pieces(EditorProject& project, EditorUi& ui, std::uint32_t turns);
+// Gives one side of a cell a colour (texture slot 1-4 or 9-12); any other slot colours
+// all four sides.
+void set_alpha24_side_color(SbbBuilding& building, SbbCell& cell, std::uint32_t slot, std::uint32_t colour);
 bool alpha24_building_tool_active(const EditorUi& ui, const Alpha24BuildingTool& entry);
 void pick_alpha24_building_tool(EditorUi& ui, const Alpha24BuildingTool& entry);
 // The open building is an Alpha 24 one, in an Alpha 24 city.

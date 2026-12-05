@@ -379,6 +379,10 @@ void draw_block_tool_panel(EditorProject& project, EditorUi& ui) {
             ImGui::SameLine();
             if (ImGui::RadioButton("In the open", alone)) alone = true;
             if (ImGui::IsItemHovered()) ImGui::SetTooltip("With nothing around it, like the edge of a roof.");
+            ImGui::PushStyleColor(ImGuiCol_Text, ImGui::GetStyleColorVec4(ImGuiCol_TextDisabled));
+            ImGui::TextWrapped("%s", alone ? tr("Click a face: the piece goes in the cell beside it.")
+                : tr("Click a room: the piece goes in it, and the room keeps its walls. Elsewhere it gets a closed block around it."));
+            ImGui::PopStyleColor();
             cfg.exterior = true;
             cfg.interior = cfg.interior_piece = !alone;
             cfg.exterior_piece = alone;
@@ -461,10 +465,16 @@ void draw_block_tool_panel(EditorProject& project, EditorUi& ui) {
         }
         if (now == Alpha24Add::Room && ImGui::Button("Change walls and doors")) pick_alpha24_building_tool(ui, alpha24_building_tools[4]);
         if (now == Alpha24Add::Room && ImGui::IsItemHovered()) ImGui::SetTooltip("The Walls tool: put a door, a window, or nothing on one wall.");
-        ImGui::Checkbox("Replace the block I click", &cfg.apply_to_clicked);
-        if (ImGui::IsItemHovered()) ImGui::SetTooltip("Off: adds a block next to the face you click.");
+        if (now == Alpha24Add::Piece) {
+            cfg.apply_to_clicked = false;
+        } else {
+            ImGui::Checkbox("Replace the block I click", &cfg.apply_to_clicked);
+            if (ImGui::IsItemHovered()) ImGui::SetTooltip("Off: adds a block next to the face you click.");
+        }
     }
-    if (ImGui::CollapsingHeader(alpha24 ? "Advanced" : "Block to place", alpha24 ? 0 : ImGuiTreeNodeFlags_DefaultOpen)) {
+    // A piece has all it needs above; Advanced would show the same list again.
+    const bool piece_kind = alpha24 && alpha24_add_kind(cfg) == Alpha24Add::Piece;
+    if (!piece_kind && ImGui::CollapsingHeader(alpha24 ? "Advanced" : "Block to place", alpha24 ? 0 : ImGuiTreeNodeFlags_DefaultOpen)) {
         ImGui::Checkbox("Exterior", &cfg.exterior);
         ImGui::SameLine(110.0F);
         ImGui::BeginDisabled(!cfg.exterior);
@@ -796,6 +806,14 @@ void draw_alpha24_building_inspector(EditorProject& project, EditorUi& ui, std::
                     ImGui::TextDisabled("%zu blocks selected", count);
                 }
                 ImGui::TextWrapped("The arrow keys and Page Up/Down move it. Delete removes it.");
+                for (const auto word : {cell.exterior_block(), cell.interior_block()}) {
+                    if ((word & 0xe0000000U) != 0x80000000U) continue;
+                    if (ImGui::Button(ICON_FA_ROTATE " Turn the piece")) turn_selected_pieces(project, ui, 1U);
+                    if (ImGui::IsItemHovered()) ImGui::SetTooltip("R turns it too, Shift+R the other way.");
+                    ImGui::SameLine();
+                    ImGui::Text("%u degrees", ((word >> 24U) & 3U) * 90U);
+                    break;
+                }
                 if (cell.interior_block() == 0xffffU) {
                     bool floor = (cell.placed_flag() & 1U) != 0U;
                     if (ImGui::Checkbox("Room floor", &floor)) {
@@ -844,6 +862,16 @@ void draw_alpha24_building_inspector(EditorProject& project, EditorUi& ui, std::
             if (ui.paint_side_code) {
                 if (ImGui::CollapsingHeader("Walls", ImGuiTreeNodeFlags_DefaultOpen)) draw_alpha24_wall_panel(ui);
             } else if (ImGui::CollapsingHeader("Paint", ImGuiTreeNodeFlags_DefaultOpen)) {
+                if (sbb_is_alpha24(building.version)) {
+                    if (ImGui::RadioButton("Texture", !ui.paint_colour)) ui.paint_colour = false;
+                    ImGui::SameLine();
+                    if (ImGui::RadioButton("Colour", ui.paint_colour)) ui.paint_colour = true;
+                }
+                if (ui.paint_colour && sbb_is_alpha24(building.version)) {
+                    ImGui::TextWrapped("Pick a colour, then click walls. A click on a floor or a roof colours all the block's walls.");
+                    if (const auto colour = alpha24_color_row("Colour of the walls", ui.paint_colour_index)) ui.paint_colour_index = *colour;
+                    break;
+                }
                 ImGui::TextWrapped("Pick a material, then click faces.");
                 const auto names = material_choices(project);
                 const auto chosen = ui.paint_material_index < building.materials.size() ? building.materials[ui.paint_material_index] : std::string{};

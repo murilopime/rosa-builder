@@ -2810,6 +2810,10 @@ void draw_city_building_mask(GpuBuildingRenderModel& model, const SbcBuilding& p
     draw_gpu_mesh_instances(model.mesh, {city_placement_matrix(placement)}, GpuSurface::Mask);
 }
 
+void draw_city_building_ghost(GpuBuildingRenderModel& model, const SbcBuilding& placement) {
+    draw_gpu_mesh_instances(model.mesh, {city_placement_matrix(placement)}, GpuSurface::World);
+}
+
 // Draws the footprint of one road into the active mask as solid geometry, so
 // draw_outline_from_mask traces an outline around it (the same look city buildings
 // get). Drawn at the road's terrain heights.

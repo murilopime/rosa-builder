@@ -302,6 +302,28 @@ void test_walls() {
         set_selected_material(made, use, 1, 4, *tile);
         require(building_cell_at(m, 4, 0, 0)->shorts[1] == *tile && building_cell_at(m, 4, 0, 0)->shorts[5] == 0 && m.cells[0].shorts[1] == 0,
             "the material of one block");
+        // A piece for inside, clicked on a room, goes in it; the room keeps its walls.
+        {
+            auto& room = *building_cell_at(m, 4, 0, 0);
+            const auto walls = room.shorts;
+            const auto outside = room.exterior_block();
+            set_alpha24_add_kind(use.block_config, Alpha24Add::Piece);
+            if (made.blocks.empty()) made.blocks.push_back({fs::path{"stairs.sbl"}, "stairs", SblBlockMesh{}, false, false});
+            use.block_config.interior_piece_block = 0;
+            require(alpha24_piece_goes_in(m, use.block_config, room), "a room takes a piece");
+            require(fill_building_cell(made, use, {4, 0, 0}, status).has_value(), "piece in a room: " + status);
+            require((room.interior_block() & 0xe0000000U) == 0x80000000U && room.exterior_block() == outside &&
+                std::equal(walls.begin(), walls.begin() + 8, room.shorts.begin()), "the room keeps its outside");
+            require(room.shorts[8] == use.block_config.interior_textures[0], "the piece has its material");
+            room.interior_block() = 0xffffU;
+            set_alpha24_add_kind(use.block_config, Alpha24Add::Room);
+        }
+        // A placed piece turns; a room does not.
+        require(turn_selected_pieces(made, use, 1U) == 0U, "a room turned");
+        auto& placed = *building_cell_at(m, 4, 0, 0);
+        placed.interior_block() = 0x80000000U | 1U << 24U;
+        require(turn_selected_pieces(made, use, 1U) == 1U && (placed.interior_block() >> 24U & 3U) == 2U, "turn a piece");
+        require(turn_selected_pieces(made, use, 3U) == 1U && placed.interior_block() == (0x80000000U | 1U << 24U), "turn it back");
         m.cells.clear();
         remove_unused_materials(made, use);
         require(m.materials.size() == 1, "removed the last material");
@@ -743,6 +765,12 @@ void test_tint() {
     old.cells[0].alpha24[1] = 0xffffffU;
     allow_alpha24_colors(old);
     require(old.version == 8U && old.cells[0].alpha24[1] == 0U, "an old building takes colours");
+    auto& side = old.cells[1];
+    set_alpha24_side_color(old, side, 3, 7);
+    set_alpha24_side_color(old, side, 9, 4);
+    require(alpha24_wall_tint(side, 8, 3) == 7U && alpha24_wall_tint(side, 8, 1) == 4U && alpha24_wall_tint(side, 8, 2) == 0U, "one wall's colour");
+    set_alpha24_side_color(old, side, 5, 5);
+    require(alpha24_word_color(side.alpha24[1]) == 5U, "a roof click colours the block");
 }
 
 // "Test in game" makes a copy with the map as edited, and changes nothing else.

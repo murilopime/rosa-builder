@@ -1343,6 +1343,21 @@ std::optional<std::size_t> fill_building_cell(EditorProject& project, EditorUi& 
         building.cells.push_back(cell);
         target = &building.cells.back();
     }
+    if (alpha24_piece_goes_in(building, ui.block_config, *target)) {
+        // Only the inside changes: the piece takes the room's place in this cell, with
+        // its own materials; the outside keeps its walls, materials, and colour.
+        auto config = ui.block_config;
+        config.exterior = false;
+        const auto type = target->cell_type();
+        const auto floor = target->placed_flag();
+        apply_block_config(*target, config, building, project);
+        target->cell_type() = type;
+        target->placed_flag() = floor;
+        refresh_sbb_cell_payloads(*target);
+        mark_building_changed(project, ui);
+        status = "piece placed in the room";
+        return static_cast<std::size_t>(target - building.cells.data());
+    }
     if (sbb_cell_filled(building.version, *target) && !ui.block_config.apply_to_clicked) {
         status = "that cell is already filled";
         return std::nullopt;
@@ -1377,7 +1392,7 @@ std::optional<BuildingBrushTarget> building_brush_target(const EditorProject& pr
     if (level) return on_level(*level);
     const auto pick = pick_building_face(project.building_floor_preview_render_buffer, ro, rd);
     if (pick && pick->cell_index < building.cells.size()) {
-        if (ui.block_config.apply_to_clicked) {
+        if (ui.block_config.apply_to_clicked || alpha24_piece_goes_in(building, ui.block_config, building.cells[pick->cell_index])) {
             const auto& cell = building.cells[pick->cell_index];
             return BuildingBrushTarget{{static_cast<std::int32_t>(cell.x) - static_cast<std::int32_t>(building.anchor_x),
                 static_cast<std::int32_t>(cell.y) - static_cast<std::int32_t>(building.anchor_y),
@@ -1665,6 +1680,33 @@ void allow_alpha24_colors(SbbBuilding& building) {
     building.version = 8U;
 }
 
+std::size_t turn_selected_pieces(EditorProject& project, EditorUi& ui, std::uint32_t turns) {
+    auto& building = project.buildings[ui.selected_building].data;
+    std::size_t turned = 0;
+    for (const auto index : selected_building_cells(project, ui)) {
+        auto& cell = building.cells[index];
+        bool any = false;
+        for (auto* word : {&cell.exterior_block(), &cell.interior_block()}) {
+            if ((*word & 0xe0000000U) != 0x80000000U) continue;
+            const auto rotation = ((*word >> 24U) + turns) & 3U;
+            *word = (*word & ~(3U << 24U)) | rotation << 24U;
+            any = true;
+        }
+        if (any) {
+            refresh_sbb_cell_payloads(cell);
+            ++turned;
+        }
+    }
+    if (turned > 0U) mark_building_changed(project, ui);
+    return turned;
+}
+
+bool alpha24_piece_goes_in(const SbbBuilding& building, const BlockToolConfig& config, const SbbCell& cell) {
+    if (!sbb_is_alpha24(building.version) || !config.exterior || config.exterior_piece || !config.interior || !config.interior_piece) return false;
+    const auto inside = cell.interior_block();
+    return cell.exterior_block() != 0U && (inside == 0xffffU || (inside & 0xe0000000U) == 0x80000000U);
+}
+
 void set_selected_color(EditorProject& project, EditorUi& ui, std::uint32_t colour) {
     auto& building = project.buildings[ui.selected_building].data;
     if (colour != 0U) allow_alpha24_colors(building);
@@ -1673,6 +1715,20 @@ void set_selected_color(EditorProject& project, EditorUi& ui, std::uint32_t colo
         if (cell.exterior_block() != 0U || cell.interior_block() != 0U) cell.alpha24[1] = alpha24_color_word(colour);
     }
     mark_building_changed(project, ui);
+}
+
+void set_alpha24_side_color(SbbBuilding& building, SbbCell& cell, std::uint32_t slot, std::uint32_t colour) {
+    if (colour != 0U) allow_alpha24_colors(building);
+    auto& word = cell.alpha24[1];
+    // Another part type has no colours past white, so it starts again from type 0.
+    if ((word & 0x3fU) != 0U) word = 0U;
+    const auto side = slot >= 1U && slot <= 4U ? slot : slot >= 9U && slot <= 12U ? slot - 8U : 0U;
+    if (side == 0U) {
+        word = alpha24_color_word(colour);
+        return;
+    }
+    const auto shift = 4U * side + 2U;
+    word = (word & ~(0xfU << shift)) | (colour & 0xfU) << shift;
 }
 
 void take_alpha24_look(BlockToolConfig& config, const SbbCell& cell, std::uint32_t version) {
@@ -1932,6 +1988,13 @@ void paint_building_face(EditorProject& project, EditorUi& ui, std::size_t cell_
     auto& cell = building.cells[cell_index];
     if (slot >= cell.shorts.size()) {
         status = "this face has no texture slot";
+        return;
+    }
+    if (ui.paint_colour && sbb_is_alpha24(building.version)) {
+        set_alpha24_side_color(building, cell, slot, ui.paint_colour_index);
+        mark_building_changed(project, ui);
+        const bool wall = (slot >= 1U && slot <= 4U) || (slot >= 9U && slot <= 12U);
+        status = wall ? "wall coloured" : "block coloured";
         return;
     }
     const auto material = building.materials.empty()
@@ -5376,6 +5439,11 @@ void handle_editor_hotkeys(
         if (ui.building_tool == BuildingTool::PlaceBlock && action_pressed(ui, EditorAction::RotateSelection)) {
             ui.block_config.rotation = (ui.block_config.rotation + (shift ? 3U : 1U)) & 3U;
         }
+        // Select: R turns the selected pieces.
+        if ((ui.building_tool == BuildingTool::Select || ui.building_tool == BuildingTool::Move) && action_pressed(ui, EditorAction::RotateSelection)) {
+            if (turn_selected_pieces(project, ui, shift ? 3U : 1U) == 0U) status = "Only pieces turn. Select a piece first.";
+            else status = "piece turned";
+        }
         const auto occupied = occupied_cell_indices(project.buildings[ui.selected_building].data);
         if (!occupied.empty() && action_pressed(ui, EditorAction::DeleteSelection)) {
             // Every selected block: Item Set clears their sets, the other tools delete them.
@@ -6175,6 +6243,10 @@ int run_editor_app() {
             io.WantTextInput = false;
         }
         viewport_mouse_pos = get_viewport_mouse_position(viewport_origin, last_viewport_size);
+        // Visual testing: the pointer held still over the viewport.
+        if (const char* at = screenshot_path ? std::getenv("PAFTA_SCREENSHOT_MOUSE") : nullptr) {
+            if (std::sscanf(at, "%f,%f", &viewport_mouse_pos.x, &viewport_mouse_pos.y) == 2) is_viewport_hovered = true;
+        }
         const bool show_3d_viewport = true;
 
         // Right button: held, it flies the camera; a quick click without moving
@@ -6580,6 +6652,11 @@ int run_editor_app() {
                             ghost_building = city_building_placement_at(*project, ui, *city_cursor);
                             ui.placement_conflict = city_building_placement_conflict(*project, *ghost_building);
                             const auto& tmpl = project->buildings[std::min(ui.place_building_template, project->buildings.size() - 1U)];
+                            // The building itself, where and how it will stand; the outline says if it fits.
+                            if (const auto asset = std::min(ui.place_building_template, project->buildings.size() - 1U);
+                                asset < project->building_gpu_models.size()) {
+                                draw_city_building_ghost(project->building_gpu_models[asset], *ghost_building);
+                            }
                             DrawBoundingBox(city_building_bounds(*ghost_building, tmpl.data, city_scene.unit_size),
                                 ui.placement_conflict.empty() ? Color{235, 190, 78, 230} : Color{230, 70, 60, 240});
                             draw_city_edit_grid(*city_cursor, city_scene, Color{235, 190, 78, 255}, false);
@@ -6719,7 +6796,8 @@ int run_editor_app() {
                                             if (at[0] < 0 || at[1] < 0 || at[2] < 0) return true;
                                             const auto* cell = building_cell_at(shown, static_cast<std::uint32_t>(at[0]),
                                                 static_cast<std::uint32_t>(at[1]), static_cast<std::uint32_t>(at[2]));
-                                            return cell != nullptr && sbb_cell_filled(shown.version, *cell);
+                                            return cell != nullptr && sbb_cell_filled(shown.version, *cell) &&
+                                                !alpha24_piece_goes_in(shown, ui.block_config, *cell);
                                         };
                                         const bool alpha24_block = sbb_is_alpha24(shown.version) && ui.block_config.exterior &&
                                             !ui.block_config.exterior_piece && !(ui.block_config.interior && ui.block_config.interior_piece);
@@ -6737,7 +6815,8 @@ int run_editor_app() {
                                         }
                                         // The block as it will look: its mesh, turned, with the chosen textures.
                                         const auto& cfg = ui.block_config;
-                                        const bool outside = cfg.exterior;
+                                        // A piece for inside shows the piece, not the shell around it.
+                                        const bool outside = cfg.exterior && !(cfg.interior && cfg.interior_piece);
                                         const bool piece = outside ? cfg.exterior_piece : cfg.interior && cfg.interior_piece;
                                         const auto block = outside ? cfg.exterior_piece_block : cfg.interior_piece_block;
                                         if (!alpha24_block && (cfg.exterior || cfg.interior) && (!piece || block < project->blocks.size())) {
@@ -8609,6 +8688,15 @@ int run_editor_app() {
                     ui.tab = EditorTab::Buildings;
                     pick_alpha24_building_tool(ui, alpha24_building_tools[5]);
                 }
+                if (screenshot_tab == "city_place") {
+                    ui.tab = EditorTab::City;
+                    ui.city_tool = CityTool::Building;
+                }
+                if (screenshot_tab == "buildings_paint_colour") {
+                    ui.tab = EditorTab::Buildings;
+                    pick_alpha24_building_tool(ui, alpha24_building_tools[5]);
+                    ui.paint_colour = true;
+                }
                 if (screenshot_tab == "buildings_select") {
                     ui.tab = EditorTab::Buildings;
                     ui.building_tool = BuildingTool::Select;
@@ -8663,7 +8751,7 @@ int run_editor_app() {
                     std::printf("autofix: %zu warnings left, %zu buildings\n", project->load_warnings.size(), project->buildings.size());
                 }
                 if (screenshot_tab == "win_shortcuts") ui.show_shortcuts_window = true;
-                if (screenshot_path && project->city && !project->city->data.buildings.empty() && screenshot_tab != "pieces") {
+                if (screenshot_path && project->city && !project->city->data.buildings.empty() && screenshot_tab != "pieces" && screenshot_tab != "city_place") {
                     ui.city_tool = CityTool::Select;
                     if (ui.tab == EditorTab::City) {
                         ui.city_selection = CitySelectionKind::Building;

@@ -320,6 +320,7 @@ const char* tool_hint(const EditorProject& project, const EditorUi& ui) {
                 if (alpha24_building_mode(project, ui)) return "Green: it fits. Red: the place is taken. Drag to add several; the lock keeps you on one floor.";
                 return "Click a face to add a block against it. R turns a piece. Brush: single, drag, box, or circle; the lock keeps it on one floor.";
             case BuildingTool::PaintTexture: return ui.paint_side_code ? "Pick a wall type in Properties, then click walls. Brush: single, drag, box, or loop."
+                                                                       : ui.paint_colour && alpha24_building_mode(project, ui) ? "Pick a colour in Properties, then click walls. Brush: single, drag, box, or loop."
                                                                        : "Pick a material in Properties, then click faces. Brush: single, drag, box, or loop.";
             case BuildingTool::ItemSet: return "Pick an item set in Properties, then click a block. Delete clears the selected block's set.";
             case BuildingTool::Anchor: return "Drag an arrow to move the building's anchor. Esc cancels.";
