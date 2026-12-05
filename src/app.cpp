@@ -1448,6 +1448,11 @@ void stamp_building_cells(EditorProject& project, EditorUi& ui, const std::vecto
         }
     }
     if (cells.size() > 1U && placed > 0U) status = "placed " + std::to_string(placed) + " blocks";
+    // What was selected before stays as it was, but no longer selected.
+    if (placed > 0U) {
+        ui.building_cell_picked = false;
+        ui.building_selection.clear();
+    }
 }
 
 std::optional<GridCell> building_erase_target(const EditorProject& project, const EditorUi& ui,
@@ -5453,8 +5458,7 @@ void handle_editor_hotkeys(
             ui.block_config.rotation = (ui.block_config.rotation + (shift ? 3U : 1U)) & 3U;
         }
         // Esc: nothing selected.
-        if ((ui.building_tool == BuildingTool::Select || ui.building_tool == BuildingTool::Move) && IsKeyPressed(KEY_ESCAPE) &&
-            !ui.building_box_active && !ui.brush_box_start) {
+        if (IsKeyPressed(KEY_ESCAPE) && !ui.building_box_active && !ui.brush_box_start && !ui.paint_box_active) {
             ui.building_cell_picked = false;
             ui.building_selection.clear();
         }
