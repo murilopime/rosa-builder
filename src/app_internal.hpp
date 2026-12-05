@@ -1196,6 +1196,11 @@ struct EditorUi {
     Vector3 building_move_origin{};
     Vector2 building_move_mouse{};
     std::array<std::int32_t, 3> building_move_applied{};
+    // The ring's drag: the pointer's last angle around the gizmo, how far it has gone
+    // (degrees), and the quarter turns made so far.
+    float building_turn_last{};
+    float building_turn_total{};
+    int building_turn_applied{};
     std::size_t selected_city_street{};
     std::size_t selected_city_intersection{};
     std::size_t selected_city_building{};

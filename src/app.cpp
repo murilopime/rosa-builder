@@ -4756,11 +4756,35 @@ std::optional<GizmoLayout> building_move_gizmo_layout(const EditorProject& proje
     return gizmo_layout_at(Vector3Scale(sum, 1.0F / static_cast<float>(cells.size())), 0.0F, camera, size);
 }
 
-// Starts a Move gizmo drag when the press lands on an arrow. Returns whether it did.
+// Whether the selected blocks hold a piece, which the gizmo's ring can turn.
+bool building_selection_has_piece(const EditorProject& project, const EditorUi& ui) {
+    const auto& building = project.buildings[ui.selected_building].data;
+    return std::ranges::any_of(selected_building_cells(project, ui), [&](std::size_t index) {
+        const auto& cell = building.cells[index];
+        return (cell.exterior_block() & 0xe0000000U) == 0x80000000U || (cell.interior_block() & 0xe0000000U) == 0x80000000U;
+    });
+}
+
+// The pointer's angle around the gizmo's middle on screen, in degrees.
+float building_turn_angle(const EditorUi& ui, const Camera3D& camera, Vector2 mouse, Vector2 size) {
+    const auto centre = GetWorldToScreenEx(ui.building_move_origin, camera, static_cast<int>(size.x), static_cast<int>(size.y));
+    return std::atan2(mouse.y - centre.y, mouse.x - centre.x) * RAD2DEG;
+}
+
+// Starts a gizmo drag when the press lands on an arrow, or on the ring when a piece
+// is selected. Returns whether it did.
 bool begin_building_move_drag(const EditorProject& project, EditorUi& ui, const Camera3D& camera, Vector2 mouse, Vector2 size) {
     const auto layout = building_move_gizmo_layout(project, ui, camera, size);
     if (!layout) return false;
-    const auto axis = pick_gizmo(*layout, camera, mouse, size, false);
+    const auto axis = pick_gizmo(*layout, camera, mouse, size, building_selection_has_piece(project, ui));
+    if (axis == GizmoAxis::Rotate) {
+        ui.building_move_axis = axis;
+        ui.building_move_origin = layout->origin;
+        ui.building_turn_last = building_turn_angle(ui, camera, mouse, size);
+        ui.building_turn_total = 0.0F;
+        ui.building_turn_applied = 0;
+        return true;
+    }
     if (axis != GizmoAxis::MoveX && axis != GizmoAxis::MoveY && axis != GizmoAxis::MoveZ) return false;
     ui.building_move_axis = axis;
     ui.building_move_origin = layout->origin;
@@ -4773,6 +4797,28 @@ bool begin_building_move_drag(const EditorProject& project, EditorUi& ui, const 
 // from where the drag started (like the anchor gizmo). Esc puts it back.
 void update_building_move_drag(EditorProject& project, EditorUi& ui, const Camera3D& camera, Vector2 mouse, Vector2 size, std::string& status) {
     if (ui.building_move_axis == GizmoAxis::None) return;
+    if (ui.building_move_axis == GizmoAxis::Rotate) {
+        // A quarter turn of the pieces for each 90 degrees the pointer goes round.
+        auto angle = building_turn_angle(ui, camera, mouse, size);
+        auto step = angle - ui.building_turn_last;
+        while (step > 180.0F) step -= 360.0F;
+        while (step < -180.0F) step += 360.0F;
+        ui.building_turn_total += step;
+        ui.building_turn_last = angle;
+        const auto target = static_cast<int>(std::lround(ui.building_turn_total / 90.0F));
+        if (IsKeyPressed(KEY_ESCAPE)) {
+            turn_selected_pieces(project, ui, static_cast<std::uint32_t>((4 - (ui.building_turn_applied % 4 + 4) % 4) % 4));
+            ui.building_move_axis = GizmoAxis::None;
+            return;
+        }
+        if (target != ui.building_turn_applied) {
+            turn_selected_pieces(project, ui, static_cast<std::uint32_t>(((ui.building_turn_applied - target) % 4 + 4) % 4));
+            ui.building_turn_applied = target;
+            status = "piece turned";
+        }
+        if (IsMouseButtonReleased(MOUSE_BUTTON_LEFT)) ui.building_move_axis = GizmoAxis::None;
+        return;
+    }
     const auto index = ui.building_move_axis == GizmoAxis::MoveX ? 0U : ui.building_move_axis == GizmoAxis::MoveY ? 1U : 2U;
     std::array<std::int32_t, 3> target{};
     if (IsKeyPressed(KEY_ESCAPE)) {
@@ -7146,7 +7192,7 @@ int run_editor_app() {
                 const std::optional<std::uint32_t> pick_floor = ui.building_view_floor_only
                     ? std::optional<std::uint32_t>(static_cast<std::uint32_t>(std::max(0, ui.building_view_floor)))
                     : std::nullopt;
-                if (ui.building_tool == BuildingTool::Move &&
+                if ((ui.building_tool == BuildingTool::Move || ui.building_tool == BuildingTool::Select) &&
                     begin_building_move_drag(*project, ui, camera, viewport_mouse_pos, last_viewport_size)) {
                 } else if (ui.building_tool == BuildingTool::Select || ui.building_tool == BuildingTool::Move) {
                     // Shift adds the clicked block to the selection, or takes it out when
@@ -7989,11 +8035,14 @@ int run_editor_app() {
                                ui.building_tool == BuildingTool::Anchor) {
                         // Only the Anchor tool can drag it; in other tools it looked draggable but wasn't.
                         draw_building_gizmo(SbcBuilding{}, ui.anchor_axis, camera, last_viewport_size, false);
-                    } else if (ui.tab == EditorTab::Buildings && !project->buildings.empty() && ui.building_tool == BuildingTool::Move) {
+                    } else if (ui.tab == EditorTab::Buildings && !project->buildings.empty() &&
+                               (ui.building_tool == BuildingTool::Move || ui.building_tool == BuildingTool::Select)) {
+                        // Arrows move the selected blocks; the ring turns their pieces.
                         if (const auto layout = building_move_gizmo_layout(*project, ui, camera, last_viewport_size)) {
+                            const bool ring = building_selection_has_piece(*project, ui);
                             const auto hovered = ui.building_move_axis != GizmoAxis::None ? ui.building_move_axis
-                                : is_viewport_hovered ? pick_gizmo(*layout, camera, viewport_mouse_pos, last_viewport_size, false) : GizmoAxis::None;
-                            draw_gizmo(*layout, hovered, false);
+                                : is_viewport_hovered ? pick_gizmo(*layout, camera, viewport_mouse_pos, last_viewport_size, ring) : GizmoAxis::None;
+                            draw_gizmo(*layout, hovered, ring);
                         }
                     }
                     EndMode3D();
@@ -8734,6 +8783,20 @@ int run_editor_app() {
                     ui.tab = EditorTab::Buildings;
                     pick_alpha24_building_tool(ui, alpha24_building_tools[5]);
                     ui.paint_colour = true;
+                }
+                if (screenshot_tab == "buildings_select_piece") {
+                    // The first piece of the building, selected.
+                    ui.tab = EditorTab::Buildings;
+                    ui.building_tool = BuildingTool::Select;
+                    const auto& shown = project->buildings[ui.selected_building].data;
+                    const auto occupied = occupied_cell_indices(shown);
+                    for (std::size_t i = 0; i < occupied.size(); ++i) {
+                        const auto& cell = shown.cells[occupied[i]];
+                        if ((cell.interior_block() & 0xe0000000U) != 0x80000000U && (cell.exterior_block() & 0xe0000000U) != 0x80000000U) continue;
+                        ui.selected_building_cell = i;
+                        ui.building_cell_picked = true;
+                        break;
+                    }
                 }
                 if (screenshot_tab == "buildings_select") {
                     ui.tab = EditorTab::Buildings;

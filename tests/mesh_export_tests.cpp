@@ -1,9 +1,12 @@
 // SPDX-License-Identifier: GPL-2.0-only
 #include "mesh_export.hpp"
+#include "app_internal.hpp"
 #include "raylib.h"
 #include "json.hpp"
 
 #include <algorithm>
+#include <cstring>
+#include <array>
 #include <bit>
 #include <cstdint>
 #include <cmath>
@@ -20,6 +23,8 @@ namespace pafta::app_internal {
 // The CPU export test has no GPU textures loaded. The real app provides this lookup;
 // this stub lets the export writer test run without a window.
 const Texture2D* find_project_texture(const EditorProject&, std::string_view) { return nullptr; }
+// An EditorProject frees its GPU meshes; this test makes none.
+void GpuMesh::unload() {}
 }
 
 namespace {
@@ -147,6 +152,65 @@ void test_material_queue(const std::filesystem::path& directory) {
         "groups sharing one material queued duplicate texture readbacks");
 }
 
+// Alpha 24: the desert lies once over the landscape, walls keep their colours, the
+// far-only shell stays out, and materials the game makes itself get a colour.
+void test_alpha24_export(const std::filesystem::path& directory) {
+    pafta::BuildingRenderBuffer land;
+    land.vertices = {{{-4096, 0, -4096}, 7, 7}, {{12288, 0, -4096}, 7, 7}, {{-4096, 0, 12288}, 7, 7}};
+    land.triangles.push_back({{0, 1, 2}, 0});
+    land.material_names = {"city_terrain_grass"};
+    pafta::ExportMeshGroup desert{};
+    desert.buffer = &land;
+    desert.alpha24_desert = true;
+    pafta::ExportResult result;
+    auto job = pafta::build_gltf_export(directory / "desert.gltf", {desert}, {}, result);
+    require(job && pafta::gltf_export_texture_count(*job) == 1, "the desert asks for its picture");
+    // Its picture is the game's own file, beside the data folder.
+    pafta::app_internal::EditorProject project;
+    project.root = directory / "game" / "data";
+    std::filesystem::create_directories(directory / "game" / "texture");
+    std::ofstream{directory / "game" / "texture" / "desert01.png", std::ios::binary} << "picture";
+    require(pafta::write_next_gltf_texture(*job, project) && !pafta::write_next_gltf_texture(*job, project), "desert picture step");
+    require(pafta::gltf_export_textures_done(*job) == 1, "desert picture not done");
+    require(pafta::write_gltf_export(*job).ok, "desert export failed");
+    require(bytes(directory / "0_desert01.png") == std::vector<std::uint8_t>{'p', 'i', 'c', 't', 'u', 'r', 'e'}, "desert picture not copied");
+    const auto bin = bytes(directory / "desert.bin");
+    std::array<float, 6> uv{};
+    require(bin.size() >= 24 * sizeof(float), "desert binary too short");
+    std::memcpy(uv.data(), bin.data() + 18 * sizeof(float), sizeof uv);
+    require(uv == std::array<float, 6>{0, 0, 1, 0, 0, 1}, "desert picture not laid over the landscape");
+    require(nlohmann::json::parse(bytes(directory / "desert.gltf"))["materials"][0]["name"] == pafta::alpha24_desert_material,
+        "desert material name");
+
+    pafta::BuildingRenderBuffer house;
+    house.vertices = {{{0, 0, 0}, 0, 0}, {{1, 0, 0}, 1, 0}, {{0, 1, 0}, 0, 1}};
+    house.triangles.push_back({{0, 1, 2}, 0U});
+    house.triangles.push_back({{0, 1, 2}, 1U | (5U << pafta::alpha24_tint_shift)});
+    auto far = house.triangles.back();
+    far.far_only = true;
+    house.triangles.push_back(far);
+    const std::vector<std::string> materials{"concrete", "lightplaster"};
+    pafta::ExportMeshGroup walls{};
+    walls.buffer = &house;
+    walls.building_materials = &materials;
+    job = pafta::build_gltf_export(directory / "walls.gltf", {walls}, {}, result);
+    require(static_cast<bool>(job), "walls export did not build");
+    // No texture is loaded here: both materials keep their colours.
+    while (pafta::write_next_gltf_texture(*job, project)) {}
+    const auto written = pafta::write_gltf_export(*job);
+    require(written.ok, "walls export failed");
+    require(written.stats.triangle_count == 2, "the far-only shell was exported");
+    const auto json = nlohmann::json::parse(bytes(directory / "walls.gltf"));
+    bool gold = false, concrete = false;
+    for (const auto& material : json["materials"]) {
+        const auto& factor = material["pbrMetallicRoughness"]["baseColorFactor"];
+        if (material["name"] == "lightplaster_colour4") gold = std::abs(factor[0].get<double>() - 0.75) < 1e-6 && std::abs(factor[2].get<double>() - 0.1875) < 1e-6;
+        if (material["name"] == "concrete") concrete = std::abs(factor[0].get<double>() - 190.0 / 255.0) < 1e-6;
+    }
+    require(gold, "a wall colour was lost");
+    require(concrete, "a material the game makes has no colour");
+}
+
 void test_export_group_selection() {
     pafta::SblBlockMesh block{};
     block.faces.push_back({5,
@@ -209,6 +273,7 @@ int main() {
         test_triangle_export(directory);
         test_invalid_triangle(directory);
         test_material_queue(directory);
+        test_alpha24_export(directory);
         test_export_group_selection();
         std::cout << "glTF binary and repeated exports match\n";
         return 0;
