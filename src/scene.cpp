@@ -4014,6 +4014,32 @@ SbbBuilding alpha24_as_newer(const SbbBuilding& source) {
     return building;
 }
 
+std::uint32_t alpha24_wall_tint(const SbbCell& cell, std::uint32_t version, std::uint32_t slot) {
+    // Before version 8 the game reads no colour.
+    if (version < 8U) return 0U;
+    const auto side = slot >= 1U && slot <= 4U ? slot : slot >= 9U && slot <= 12U ? slot - 8U : 0U;
+    if (side == 0U) return 0U;
+    const auto word = cell.alpha24[1];
+    const auto colour = (word >> (4U * side + 2U)) & 0xfU;
+    // Bits 0-5 pick a part type; only type 0 has colours past white.
+    if ((word & 0x3fU) != 0U) return colour == 0U ? 0U : 15U;
+    return colour;
+}
+
+std::array<float, 3> alpha24_tint_color(std::uint32_t tint) {
+    switch (tint) {
+        case 0: return {1.0F, 1.0F, 1.0F};
+        case 1: return {0.702F, 0.4F, 0.161F};       // brown trim
+        case 2: return {0.125F, 0.125F, 0.125F};     // dark
+        case 4: return {0.75F, 0.5625F, 0.1875F};    // the five team colours
+        case 5: return {0.1875F, 0.375F, 0.5625F};
+        case 6: return {0.25F, 0.25F, 0.25F};
+        case 7: return {0.5625F, 0.1875F, 0.1875F};
+        case 8: return {0.875F, 0.875F, 0.875F};
+        default: return {0.0F, 0.0F, 0.0F};          // the game has no colour there
+    }
+}
+
 BuildingRenderBuffer build_native_building_render_buffer(
     const SbbBuilding& source,
     const std::vector<NamedBlockMesh>& block_meshes,
@@ -4238,6 +4264,14 @@ BuildingRenderBuffer build_native_building_render_buffer(
         tag(0xffU);
     }
 
+    if (alpha24) {
+        for (auto& triangle : buffer.triangles) {
+            if (triangle.cell >= source.cells.size() || triangle.slot == 0xffU) continue;
+            if (const auto tint = alpha24_wall_tint(source.cells[triangle.cell], source.version, triangle.slot)) {
+                triangle.material |= (tint + 1U) << alpha24_tint_shift;
+            }
+        }
+    }
     sort_triangles_into_native_material_runs(buffer);
     return buffer;
 }

@@ -931,7 +931,7 @@ bool building_material_is_slot0(const EditorProject& project, const std::string&
 }
 
 const Texture2D* texture_for_material(const EditorProject& project, const SbbBuilding& building, std::uint32_t material_id) {
-    const auto local_slot = static_cast<std::size_t>(material_id);
+    const auto local_slot = static_cast<std::size_t>(material_id & ((1U << alpha24_tint_shift) - 1U));
     if (local_slot < building.materials.size()) {
         const auto& name = building.materials[local_slot];
         return building_material_is_slot0(project, name) ? &game_slot0_texture(false) : find_project_texture(project, name);
@@ -940,7 +940,7 @@ const Texture2D* texture_for_material(const EditorProject& project, const SbbBui
 }
 
 const Texture2D* material_texture_for_material(const EditorProject& project, const SbbBuilding& building, std::uint32_t material_id) {
-    const auto local_slot = static_cast<std::size_t>(material_id);
+    const auto local_slot = static_cast<std::size_t>(material_id & ((1U << alpha24_tint_shift) - 1U));
     if (local_slot >= building.materials.size()) return nullptr;
     const auto& name = building.materials[local_slot];
     return building_material_is_slot0(project, name) ? &game_slot0_texture(true) : find_project_material_texture(project, name);
@@ -1242,6 +1242,19 @@ void describe_textured_part(GpuMeshPart& part, const Texture2D* texture, const T
     }
 }
 
+// A building part: its material's texture, times its wall colour (Alpha 24).
+void describe_building_part(GpuMeshPart& part, const EditorProject& project, const SbbBuilding& building) {
+    const auto tint = part.material_id >> alpha24_tint_shift;
+    const auto id = part.material_id;
+    part.material_id &= (1U << alpha24_tint_shift) - 1U;
+    describe_textured_part(part, texture_for_material(project, building, id), material_texture_for_material(project, building, id));
+    part.material_id = id;
+    if (tint == 0U) return;
+    const auto colour = alpha24_tint_color(tint - 1U);
+    const auto times = [](unsigned char channel, float by) { return static_cast<unsigned char>(std::lround(channel * by)); };
+    part.color = Color{times(part.color.r, colour[0]), times(part.color.g, colour[1]), times(part.color.b, colour[2]), part.color.a};
+}
+
 GpuBuildingRenderModel upload_city_buffer_model(
     const BuildingRenderBuffer& buffer,
     const PreparedGpuMesh& prepared,
@@ -1477,11 +1490,7 @@ GpuBuildingRenderModel upload_building_render_model(const PreparedGpuMesh& mesh,
     GpuBuildingRenderModel model;
     // No wire_lines: building models are never drawn with wires.
     upload_prepared_shadow_volume(model, shadow);
-    model.mesh = upload_prepared_gpu_mesh(mesh, [&](GpuMeshPart& part) {
-        describe_textured_part(part,
-            texture_for_material(project, building, part.material_id),
-            material_texture_for_material(project, building, part.material_id));
-    });
+    model.mesh = upload_prepared_gpu_mesh(mesh, [&](GpuMeshPart& part) { describe_building_part(part, project, building); });
     model.uploaded_bytes = model.mesh.vertex_count * sizeof(GpuVertex) + model.mesh.index_count * sizeof(std::uint32_t);
     return model;
 }
@@ -3875,11 +3884,7 @@ EditorProject::NearBuildingBuffers prepare_near_building_buffers(const BuildingR
 EditorProject::NearBuildingModel upload_near_building_model(
     EditorProject& project, const SbbBuilding& building, EditorProject::NearBuildingBuffers& built, unsigned int far_vao) {
     EditorProject::NearBuildingModel model;
-    model.mesh = upload_prepared_gpu_mesh(built.mesh, [&](GpuMeshPart& part) {
-        describe_textured_part(part,
-            texture_for_material(project, building, part.material_id),
-            material_texture_for_material(project, building, part.material_id));
-    });
+    model.mesh = upload_prepared_gpu_mesh(built.mesh, [&](GpuMeshPart& part) { describe_building_part(part, project, building); });
     model.room_shadow_volume = upload_shadow_volume(built.room_shadow_vertices, built.room_shadow_indices);
     if (!model.room_shadow_volume.empty()) model.room_shadow_volume.parts.push_back({0U, model.room_shadow_volume.index_count});
     model.last_used = GetTime();

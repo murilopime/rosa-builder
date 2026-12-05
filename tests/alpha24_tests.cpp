@@ -727,6 +727,16 @@ void test_folder(const fs::path& game) {
 }
 } // namespace
 
+// Wall colours: each side of a cell has its own, from version 8 on.
+void test_tint() {
+    SbbCell cell{};
+    cell.alpha24[1] = 0x1dd100U; // sides 1-4: 4, 4, 7, 7
+    require(alpha24_wall_tint(cell, 10, 1) == 4U && alpha24_wall_tint(cell, 10, 3) == 7U && alpha24_wall_tint(cell, 10, 12) == 7U, "wall colours");
+    require(alpha24_wall_tint(cell, 10, 0) == 0U && alpha24_wall_tint(cell, 10, 5) == 0U && alpha24_wall_tint(cell, 10, 8) == 0U, "floors and roofs are not tinted");
+    require(alpha24_wall_tint(cell, 6, 1) == 0U, "no colour before version 8");
+    require(alpha24_tint_color(4)[0] == 0.75F && alpha24_tint_color(0)[1] == 1.0F, "the colours");
+}
+
 // "Test in game" makes a copy with the map as edited, and changes nothing else.
 void test_play(const fs::path& game, const fs::path& test) {
     std::string error;
@@ -765,6 +775,7 @@ int main() {
     try {
         test_formats();
         test_walls();
+        test_tint();
         test_language();
         test_city();
         write_file_bytes(root / "made/data/city.sbc", make_sbc());

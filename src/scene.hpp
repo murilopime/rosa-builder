@@ -457,6 +457,15 @@ const std::vector<NamedBuildblockTemplate>& alpha24_openings();
 // `floor` keeps only that cell level, like the building editor's single-floor view.
 // roofs = false leaves out every outer face that points up and the rooms' own
 // ceilings, so you can see into the rooms from above.
+// Alpha 24 walls are tinted: a cell's colour word gives each of its four sides (texture
+// slots 1-4 outside, 9-12 inside) one of these colours. A building triangle whose
+// material is tinted carries the colour's number plus one in bits 16 and up; the
+// texture is still the building material in the low bits.
+inline constexpr std::uint32_t alpha24_tint_shift = 16U;
+// The colour of a wall side in a cell: 0 is white, so untinted.
+std::uint32_t alpha24_wall_tint(const SbbCell& cell, std::uint32_t version, std::uint32_t slot);
+// The colour, 0-1 for red, green, and blue.
+std::array<float, 3> alpha24_tint_color(std::uint32_t tint);
 BuildingRenderBuffer build_native_building_render_buffer(
     const SbbBuilding& building,
     const std::vector<NamedBlockMesh>& block_meshes,
